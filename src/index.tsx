@@ -131,11 +131,13 @@ window.addEventListener('appinstalled', () => {
   handleAppInstalledForReinstallCheck().catch(() => {});
 });
 
-const isNativeWebView = typeof navigator !== 'undefined' && (
+const uaString = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+const isNativeWebView = typeof window !== 'undefined' && (
   Boolean((window as any).AndroidApp) ||
-  /\bNextAndroid\b/i.test(navigator.userAgent) ||
-  /\bwv\b/.test(navigator.userAgent) ||
-  /Android.*Version\/[0-9.]+/i.test(navigator.userAgent)
+  /\bNextAndroid\b/i.test(uaString) ||
+  /;\s*wv\b/i.test(uaString) ||
+  /\bwv\b/i.test(uaString) ||
+  (/\bAndroid\b/i.test(uaString) && /\bVersion\/[0-9.]+\b/i.test(uaString) && !/\bEdgA\/|\bOPR\/|\bSamsungBrowser\//i.test(uaString))
 );
 
 try {

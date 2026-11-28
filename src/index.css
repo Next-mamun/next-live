@@ -157,9 +157,6 @@ body.no-animations *, body.no-animations *::before, body.no-animations *::after 
   }
 }
 
-ins.adsbygoogle[data-ad-status="unfilled"] {
-  display: none !important;
-}
 
 @keyframes shimmer-sweep {
   0% { transform: translateX(-100%); }

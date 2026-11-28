@@ -21,6 +21,11 @@
   },
   "related_applications": [
     {
+      "platform": "play",
+      "id": "next.isbest",
+      "url": "https://play.google.com/store/apps/details?id=next.isbest"
+    },
+    {
       "platform": "webapp",
       "url": "https://next-nexto.vercel.app/manifest.json"
     }

@@ -14,6 +14,26 @@
       var isRecovering = false;
       var hasScriptError = false;
       window.__NEXT_APP_MOUNTED = false;
+      window.__PENDING_ANDROID_FCM_TOKENS = window.__PENDING_ANDROID_FCM_TOKENS || [];
+      window.__PENDING_DEEP_LINKS = window.__PENDING_DEEP_LINKS || [];
+
+      if (typeof window.setAndroidFCMToken !== 'function') {
+        window.setAndroidFCMToken = function(token) {
+          if (token && typeof token === 'string') {
+            window.__PENDING_ANDROID_FCM_TOKENS.push(token);
+          }
+        };
+      }
+      if (typeof window.__handleDeepLink !== 'function') {
+        window.__handleDeepLink = function(url) {
+          if (url && typeof url === 'string') {
+            window.__PENDING_DEEP_LINKS.push(url);
+          }
+        };
+      }
+      if (typeof window.handleDeepLink !== 'function') {
+        window.handleDeepLink = window.__handleDeepLink;
+      }
 
       function safeGetSession(key) {
         try { return window.sessionStorage ? window.sessionStorage.getItem(key) : null; } catch (_) { return null; }
@@ -535,7 +555,7 @@
       }
     })();
 
-    // Clean up legacy deep-link query params without hijacking navigation via intent:// (Android App Links handle native opening cleanly via assetlinks.json)
+    // Clean up legacy deep-link query params without hijacking navigation on direct browser visits
     (function() {
       try {
         var search = window.location.search || '';

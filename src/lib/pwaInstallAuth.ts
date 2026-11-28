@@ -1,5 +1,6 @@
 import { auth } from '@/lib/firebase';
 import { signOut } from 'firebase/auth';
+import { safeLocalGet, safeLocalRemove, safeLocalSet } from '@/lib/safeStorage';
 
 export const AUTO_LOGIN_REINSTALL_KEY = 'next_auto_login_reinstall';
 const PWA_INSTALLED_KEY = 'next_pwa_installed';
@@ -17,45 +18,35 @@ export const isStandaloneMode = (): boolean => {
 
 export const isAutoLoginOnReinstallEnabled = (): boolean => {
   if (typeof window === 'undefined') return false;
-  try {
-    return localStorage.getItem(AUTO_LOGIN_REINSTALL_KEY) === 'true';
-  } catch (_) {
-    return false;
-  }
+  return safeLocalGet(AUTO_LOGIN_REINSTALL_KEY) === 'true';
 };
 
 export const setAutoLoginOnReinstallEnabled = (enabled: boolean): void => {
   if (typeof window === 'undefined') return;
-  try {
-    localStorage.setItem(AUTO_LOGIN_REINSTALL_KEY, String(Boolean(enabled)));
-    if (enabled) {
-      localStorage.removeItem(PENDING_REINSTALL_LOGOUT_KEY);
-    }
-  } catch (_) {}
+  safeLocalSet(AUTO_LOGIN_REINSTALL_KEY, String(Boolean(enabled)));
+  if (enabled) {
+    safeLocalRemove(PENDING_REINSTALL_LOGOUT_KEY);
+  }
 };
 
 export const markPwaInstalled = (): void => {
   if (typeof window === 'undefined') return;
-  try {
-    localStorage.setItem(PWA_INSTALLED_KEY, '1');
-    localStorage.removeItem(PWA_WAS_UNINSTALLED_KEY);
-  } catch (_) {}
+  safeLocalSet(PWA_INSTALLED_KEY, '1');
+  safeLocalRemove(PWA_WAS_UNINSTALLED_KEY);
 };
 
 export const consumePendingReinstallLogout = (): boolean => {
   if (typeof window === 'undefined') return false;
-  try {
-    if (isAutoLoginOnReinstallEnabled()) {
-      localStorage.removeItem(PENDING_REINSTALL_LOGOUT_KEY);
-      return false;
-    }
-    const pending = localStorage.getItem(PENDING_REINSTALL_LOGOUT_KEY) === '1';
-    if (pending) {
-      localStorage.removeItem(PENDING_REINSTALL_LOGOUT_KEY);
-      localStorage.removeItem('next_media_user');
-      return true;
-    }
-  } catch (_) {}
+  if (isAutoLoginOnReinstallEnabled()) {
+    safeLocalRemove(PENDING_REINSTALL_LOGOUT_KEY);
+    return false;
+  }
+  const pending = safeLocalGet(PENDING_REINSTALL_LOGOUT_KEY) === '1';
+  if (pending) {
+    safeLocalRemove(PENDING_REINSTALL_LOGOUT_KEY);
+    safeLocalRemove('next_media_user');
+    return true;
+  }
   return false;
 };
 
@@ -63,10 +54,8 @@ export const enforceFreshLoginAfterReinstall = async (): Promise<void> => {
   if (typeof window === 'undefined') return;
   if (isAutoLoginOnReinstallEnabled()) return;
 
-  try {
-    localStorage.removeItem('next_media_user');
-    localStorage.removeItem(PENDING_REINSTALL_LOGOUT_KEY);
-  } catch (_) {}
+  safeLocalRemove('next_media_user');
+  safeLocalRemove(PENDING_REINSTALL_LOGOUT_KEY);
 
   try {
     await signOut(auth);
@@ -84,14 +73,14 @@ export const enforceFreshLoginAfterReinstall = async (): Promise<void> => {
 export const handleBeforeInstallPromptForReinstallCheck = async (): Promise<void> => {
   if (typeof window === 'undefined' || isStandaloneMode()) return;
   try {
-    const wasInstalled = localStorage.getItem(PWA_INSTALLED_KEY) === '1';
+    const wasInstalled = safeLocalGet(PWA_INSTALLED_KEY) === '1';
     if (!wasInstalled) return;
 
-    localStorage.setItem(PWA_WAS_UNINSTALLED_KEY, '1');
-    localStorage.setItem(PWA_INSTALLED_KEY, '0');
+    safeLocalSet(PWA_WAS_UNINSTALLED_KEY, '1');
+    safeLocalSet(PWA_INSTALLED_KEY, '0');
 
     if (!isAutoLoginOnReinstallEnabled()) {
-      localStorage.setItem(PENDING_REINSTALL_LOGOUT_KEY, '1');
+      safeLocalSet(PENDING_REINSTALL_LOGOUT_KEY, '1');
       await enforceFreshLoginAfterReinstall();
     }
   } catch (_) {}
@@ -103,16 +92,16 @@ export const handleBeforeInstallPromptForReinstallCheck = async (): Promise<void
 export const handleAppInstalledForReinstallCheck = async (): Promise<void> => {
   if (typeof window === 'undefined') return;
   try {
-    const wasUninstalled = localStorage.getItem(PWA_WAS_UNINSTALLED_KEY) === '1';
-    const wasPreviouslyInstalled = localStorage.getItem(PWA_INSTALLED_KEY) === '1';
+    const wasUninstalled = safeLocalGet(PWA_WAS_UNINSTALLED_KEY) === '1';
+    const wasPreviouslyInstalled = safeLocalGet(PWA_INSTALLED_KEY) === '1';
 
     if ((wasUninstalled || wasPreviouslyInstalled) && !isAutoLoginOnReinstallEnabled()) {
-      localStorage.setItem(PENDING_REINSTALL_LOGOUT_KEY, '1');
+      safeLocalSet(PENDING_REINSTALL_LOGOUT_KEY, '1');
       await enforceFreshLoginAfterReinstall();
     }
 
-    localStorage.setItem(PWA_INSTALLED_KEY, '1');
-    localStorage.removeItem(PWA_WAS_UNINSTALLED_KEY);
+    safeLocalSet(PWA_INSTALLED_KEY, '1');
+    safeLocalRemove(PWA_WAS_UNINSTALLED_KEY);
   } catch (_) {}
 };
 
@@ -123,7 +112,7 @@ export const handleAppInstalledForReinstallCheck = async (): Promise<void> => {
 export const checkRelatedAppsForUninstall = async (): Promise<void> => {
   if (typeof window === 'undefined' || isStandaloneMode()) return;
   try {
-    const wasInstalled = localStorage.getItem(PWA_INSTALLED_KEY) === '1';
+    const wasInstalled = safeLocalGet(PWA_INSTALLED_KEY) === '1';
     if (!wasInstalled) return;
 
     const nav = navigator as any;
@@ -131,11 +120,11 @@ export const checkRelatedAppsForUninstall = async (): Promise<void> => {
 
     const related = await nav.getInstalledRelatedApps();
     if (Array.isArray(related) && related.length === 0) {
-      localStorage.setItem(PWA_WAS_UNINSTALLED_KEY, '1');
-      localStorage.setItem(PWA_INSTALLED_KEY, '0');
+      safeLocalSet(PWA_WAS_UNINSTALLED_KEY, '1');
+      safeLocalSet(PWA_INSTALLED_KEY, '0');
 
       if (!isAutoLoginOnReinstallEnabled()) {
-        localStorage.setItem(PENDING_REINSTALL_LOGOUT_KEY, '1');
+        safeLocalSet(PENDING_REINSTALL_LOGOUT_KEY, '1');
         await enforceFreshLoginAfterReinstall();
       }
     }

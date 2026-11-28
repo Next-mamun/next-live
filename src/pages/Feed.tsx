@@ -15,8 +15,8 @@ const CameraCapture = lazy(() => import('@/components/MediaTools').then(m => ({ 
 const MediaEditor = lazy(() => import('@/components/MediaTools').then(m => ({ default: m.MediaEditor })));
 
 import PostCard from '@/components/PostCard';
-import AdSenseAd from '@/components/AdSenseAd';
 import { getPosterUrl, optimizeCloudinaryUrl, parseDate } from '@/lib/utils';
+import { supabase } from '@/lib/supabase';
 
 import { useUpload } from '@/contexts/UploadContext';
 import { useGlobalStore } from '@/store/useGlobalStore';
@@ -256,15 +256,33 @@ const Feed: React.FC = () => {
     queryKey: ['post', sharedPostId],
     queryFn: async () => {
       if (!sharedPostId) return null;
-      const postDoc = await getDoc(doc(db, 'posts', sharedPostId));
-      if (!postDoc.exists()) return null;
-      const data = postDoc.data();
-      let profileData = null;
-      if (data.user_id) {
-         const userDoc = await getDoc(doc(db, 'profiles', data.user_id));
-         if (userDoc.exists()) profileData = userDoc.data();
+      try {
+        const postDoc = await getDoc(doc(db, 'posts', sharedPostId));
+        if (postDoc.exists()) {
+          const data = postDoc.data();
+          let profileData = null;
+          if (data.user_id) {
+            const userDoc = await getDoc(doc(db, 'profiles', data.user_id)).catch(() => null);
+            if (userDoc && userDoc.exists()) profileData = userDoc.data();
+          }
+          return { id: postDoc.id, ...data, profiles: profileData, comments: [], likes: [] };
+        }
+      } catch (err) {
+        console.warn('Firestore shared post lookup fallback:', err);
       }
-      return { id: postDoc.id, ...data, profiles: profileData, comments: [], likes: [] };
+
+      try {
+        const { data: supaPost } = await supabase
+          .from('posts')
+          .select('*, profiles(*)')
+          .eq('id', sharedPostId)
+          .maybeSingle();
+        if (supaPost) {
+          return { ...supaPost, comments: [], likes: [] };
+        }
+      } catch (_) {}
+
+      return null;
     },
     enabled: !!sharedPostId,
   });
@@ -925,18 +943,12 @@ const Feed: React.FC = () => {
           ))}
 
           <div className={`flex flex-col ${compactFeed ? 'gap-2' : 'gap-4'}`}>
-            {visiblePosts.map((post, index) => (
+            {visiblePosts.map((post) => (
               <div key={post.id} className={`flex flex-col ${compactFeed ? 'gap-2' : 'gap-4'}`}>
                 <PostCard 
                   post={post} 
                   onObserve={handleObserve}
                 />
-                {(index + 1) % 5 === 0 && (
-                  <AdSenseAd 
-                    key={`ad-${post.id}-${Math.floor((index + 1) / 5) % 2 === 1 ? 'infeed' : 'display'}`}
-                    slotType={Math.floor((index + 1) / 5) % 2 === 1 ? 'infeed' : 'display'} 
-                  />
-                )}
               </div>
             ))}
             {visibleCount < filteredPosts.length && (

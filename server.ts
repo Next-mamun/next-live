@@ -1,8 +1,9 @@
 import express from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
-import admin from 'firebase-admin';
+import { getApp } from 'firebase-admin/app';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
+import { getMessaging } from 'firebase-admin/messaging';
 import fs from 'fs';
 import { createClient } from '@supabase/supabase-js';
 import { Redis } from '@upstash/redis';
@@ -16,7 +17,7 @@ import {
   isSafeSupabaseProxyPath,
   sanitizeInternalAppUrl,
   verifyFirebaseCaller,
-} from './api/_security';
+} from './api/_security.js';
 
 function getValidSupabaseUrl(): string {
   let raw =
@@ -51,7 +52,8 @@ function getFirebaseDatabaseId(): string | undefined {
 
 function getAdminFirestore() {
   const dbId = getFirebaseDatabaseId();
-  return dbId ? getFirestore(admin.app(), dbId) : admin.firestore();
+  const fbApp = ensureFirebaseAdmin() || getApp();
+  return dbId ? getFirestore(fbApp, dbId) : getFirestore(fbApp);
 }
 
 function getServerRedis(): Redis | null {
@@ -455,7 +457,8 @@ async function startServer() {
           ? stringData.sender_avatar
           : '/favicon.ico';
 
-      const response = await admin.messaging().send({
+      const fbApp = ensureFirebaseAdmin() || getApp();
+      const response = await getMessaging(fbApp).send({
         token,
         notification: {
           title: notifTitle,

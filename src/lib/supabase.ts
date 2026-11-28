@@ -152,7 +152,11 @@ const resilientSupabaseFetch: typeof fetch = async (input, init) => {
   if (Date.now() < getProxyFallbackUntil()) {
     try {
       const proxyInit = await attachFirebaseProxyHeader(normalizedInit);
-      return await fetchWithTimeout(proxyUrl, proxyInit, 12000);
+      const proxyResp = await fetchWithTimeout(proxyUrl, proxyInit, 12000);
+      if (proxyResp.status < 500) {
+        return proxyResp;
+      }
+      setProxyFallbackUntil(0);
     } catch {
       // If proxy itself hiccupped, clear flag and fall through to direct try
       setProxyFallbackUntil(0);

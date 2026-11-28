@@ -243,20 +243,21 @@ export function normalizeAppRoute(rawUrl?: string | null): string {
     return '/';
   }
 
-  try {
-    if (trimmed.startsWith('/')) {
-      if (trimmed.startsWith('//')) return '/';
-      const parsed = new URL(trimmed, 'https://next-nexto.vercel.app');
-      parsed.searchParams.delete('fallback');
-      parsed.searchParams.delete('_bust');
-      const qs = parsed.searchParams.toString();
-      const safePath = parsed.pathname.startsWith('//') ? '/' : parsed.pathname;
-      return `${safePath}${qs ? `?${qs}` : ''}${parsed.hash || ''}` || '/';
+  const unwrapParsed = (parsed: URL, isCustomScheme = false): string => {
+    // Support hash routes like https://next-nexto.vercel.app/#/post/123
+    if (parsed.pathname === '/' && parsed.hash && parsed.hash.startsWith('#/')) {
+      const hashRoute = parsed.hash.slice(1);
+      try {
+        const inner = new URL(hashRoute, 'https://next-nexto.vercel.app');
+        inner.searchParams.delete('fallback');
+        inner.searchParams.delete('_bust');
+        inner.searchParams.delete('openApp');
+        const innerQs = inner.searchParams.toString();
+        const safeInnerPath = inner.pathname.startsWith('//') ? '/' : inner.pathname;
+        return `${safeInnerPath}${innerQs ? `?${innerQs}` : ''}${inner.hash || ''}` || '/';
+      } catch {}
     }
 
-    // Handle https://, http://, or custom scheme like next://messages?user=123 or app://post/456
-    const parsed = new URL(trimmed);
-    const isCustomScheme = parsed.protocol !== 'http:' && parsed.protocol !== 'https:';
     let pathname = parsed.pathname || '/';
     if (isCustomScheme && parsed.host) {
       pathname = `/${parsed.host}${pathname === '/' ? '' : pathname}`;
@@ -264,10 +265,29 @@ export function normalizeAppRoute(rawUrl?: string | null): string {
     if (!pathname.startsWith('/') || pathname.startsWith('//')) {
       pathname = '/';
     }
+
     parsed.searchParams.delete('fallback');
     parsed.searchParams.delete('_bust');
+    parsed.searchParams.delete('openApp');
     const qs = parsed.searchParams.toString();
-    return `${pathname}${qs ? `?${qs}` : ''}${parsed.hash || ''}` || '/';
+    const safeHash = parsed.hash && !parsed.hash.startsWith('#/') ? parsed.hash : '';
+    return `${pathname}${qs ? `?${qs}` : ''}${safeHash}` || '/';
+  };
+
+  try {
+    if (trimmed.startsWith('/')) {
+      if (trimmed.startsWith('//')) return '/';
+      return unwrapParsed(new URL(trimmed, 'https://next-nexto.vercel.app'), false);
+    }
+
+    if (trimmed.startsWith('#/')) {
+      return unwrapParsed(new URL(trimmed.slice(1), 'https://next-nexto.vercel.app'), false);
+    }
+
+    // Handle https://, http://, or custom scheme like next://messages?user=123 or app://post/456
+    const parsed = new URL(trimmed);
+    const isCustomScheme = parsed.protocol !== 'http:' && parsed.protocol !== 'https:';
+    return unwrapParsed(parsed, isCustomScheme);
   } catch {
     const safe = trimmed.startsWith('/') && !trimmed.startsWith('//') ? trimmed : '/';
     return safe;

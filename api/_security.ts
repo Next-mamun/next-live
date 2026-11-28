@@ -1,4 +1,5 @@
-import admin from 'firebase-admin';
+import { cert, getApp, getApps, initializeApp, type App } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
 import fs from 'fs';
 import path from 'path';
 
@@ -9,9 +10,13 @@ export interface VerifiedCaller {
 
 const rateLimitStore = new Map<string, { count: number; resetAt: number }>();
 
-export function ensureFirebaseAdmin(): admin.app.App | null {
-  if (admin.apps.length > 0) {
-    return admin.app();
+export function ensureFirebaseAdmin(): App | null {
+  try {
+    if (getApps().length > 0) {
+      return getApp();
+    }
+  } catch {
+    // Continue to initialize
   }
 
   let projectId: string | undefined;
@@ -45,15 +50,19 @@ export function ensureFirebaseAdmin(): admin.app.App | null {
 
   try {
     if (serviceAccount) {
-      return admin.initializeApp({
-        credential: admin.credential.cert(serviceAccount),
+      return initializeApp({
+        credential: cert(serviceAccount),
         ...(projectId ? { projectId } : {}),
       });
     }
-    return admin.initializeApp(projectId ? { projectId } : undefined);
+    return initializeApp(projectId ? { projectId } : undefined);
   } catch (e) {
     console.error('Firebase Admin init warning:', e);
-    return admin.apps.length > 0 ? admin.app() : null;
+    try {
+      return getApps().length > 0 ? getApp() : null;
+    } catch {
+      return null;
+    }
   }
 }
 
@@ -116,7 +125,7 @@ export async function verifyFirebaseCaller(req: any, customHeaderName?: string):
   if (!app) return null;
 
   try {
-    const decoded = await admin.auth(app).verifyIdToken(token);
+    const decoded = await getAuth(app).verifyIdToken(token);
     if (!decoded?.uid) return null;
     return {
       uid: decoded.uid,
@@ -133,12 +142,17 @@ const ALLOWED_ROUTE_PREFIXES = [
   '/friends',
   '/post/',
   '/reels',
+  '/profile',
   '/profile/',
   '/notifications',
   '/cinema',
   '/meet',
   '/lab',
   '/settings',
+  '/create-post',
+  '/features',
+  '/about',
+  '/child-safety',
 ];
 
 export function sanitizeInternalAppUrl(rawUrl: unknown, fallback = '/'): string {
