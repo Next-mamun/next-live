@@ -10,7 +10,6 @@ import { fetchProfilesBatchSmart } from '@/lib/profileSync';
 import { VerifiedBadge } from './VerifiedBadge';
 import { ProfileAvatar } from './ProfileAvatar';
 import { useGlobalStore } from '@/store/useGlobalStore';
-import { getSafeMessagePreview } from '@/lib/utils';
 
 const Navbar: React.FC = () => {
   const { currentUser, logout } = useAuth();
@@ -34,7 +33,7 @@ const Navbar: React.FC = () => {
       return true;
     });
 
-    const msgSenders = new Set<string>();
+    const msgSenders = new Set();
     const msgNotifs: any[] = [];
     
     validMsgs.forEach(msg => {
@@ -45,23 +44,13 @@ const Navbar: React.FC = () => {
           type: 'message',
           sender_id: msg.sender_id,
           created_at: msg.created_at,
-          content: getSafeMessagePreview(msg),
-          is_view_once: msg.is_view_once,
-          media_type: msg.media_type,
-          media_url: msg.media_url,
           is_read: false,
           real_msg_id: msg.id
         });
       }
     });
 
-    // Avoid duplicating the same sender's message notification from both Firestore & Supabase
-    const unreadMessageSenderIds = new Set(msgNotifs.map(m => m.sender_id));
-    const filteredStoreNotifs = storeNotifications.filter(n =>
-      !(n.type === 'message' && !n.is_read && unreadMessageSenderIds.has(n.sender_id))
-    );
-
-    const combined = [...filteredStoreNotifs, ...msgNotifs]
+    const combined = [...storeNotifications, ...msgNotifs]
       .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
       .slice(0, 15);
 
@@ -82,7 +71,7 @@ const Navbar: React.FC = () => {
         text = `${displayName}${usernameTag} accepted your friend request.`;
         link = '/friends';
       } else if (n.type === 'message') {
-        text = `${displayName}${usernameTag}: ${getSafeMessagePreview(n)}`;
+        text = `${displayName}${usernameTag}: ${n.content || 'Sent a message'}`;
         link = `/messages?user=${n.sender_id}`;
       } else if (n.type === 'like') {
         text = `${displayName}${usernameTag} liked your post.`;
@@ -200,8 +189,6 @@ const Navbar: React.FC = () => {
       <div className="flex items-center justify-end gap-1 relative">
         <Link 
           to="/cinema"
-          onPointerDown={() => { if (typeof window !== 'undefined' && (window as any).__preloadAppRoute) (window as any).__preloadAppRoute('cinema'); }}
-          onMouseEnter={() => { if (typeof window !== 'undefined' && (window as any).__preloadAppRoute) (window as any).__preloadAppRoute('cinema'); }}
           className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/5 transition-colors text-black dark:text-white"
           title="Watch Party"
         >
@@ -209,29 +196,20 @@ const Navbar: React.FC = () => {
         </Link>
         <Link 
           to="/lab"
-          onPointerDown={() => { if (typeof window !== 'undefined' && (window as any).__preloadAppRoute) (window as any).__preloadAppRoute('lab'); }}
-          onMouseEnter={() => { if (typeof window !== 'undefined' && (window as any).__preloadAppRoute) (window as any).__preloadAppRoute('lab'); }}
           className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/5 transition-colors text-black dark:text-white"
           title="Lab (E-Books)"
         >
           <BookOpen size={24} />
         </Link>
         {!currentUser ? (
-          <div className="flex items-center gap-1.5">
-            <Link
-              to="/login"
-              className="flex items-center gap-1.5 bg-[#1877F2] hover:bg-[#166fe5] text-white text-xs sm:text-sm font-bold px-3.5 sm:px-4 py-1.5 rounded-full shadow-md shadow-blue-500/20 transition-all active:scale-[0.98]"
-            >
-              <LogIn size={16} />
-              <span>Log In</span>
-            </Link>
-            <Link
-              to="/register"
-              className="hidden sm:inline-flex items-center bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-800 dark:text-white text-xs sm:text-sm font-bold px-3.5 py-1.5 rounded-full transition-all active:scale-[0.98]"
-            >
-              Sign Up
-            </Link>
-          </div>
+          <button
+            type="button"
+            onClick={() => navigate('/login')}
+            className="flex items-center gap-2 bg-[#1877F2] hover:bg-[#166fe5] text-white text-xs sm:text-sm font-bold px-4 py-1.5 rounded-full shadow-md shadow-blue-500/20 transition-all active:scale-[0.98]"
+          >
+            <LogIn size={16} />
+            <span>Log In</span>
+          </button>
         ) : (
           <>
             <button 

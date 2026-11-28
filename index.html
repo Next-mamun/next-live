@@ -6,117 +6,34 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
+  
   <script>
-    // Failsafe White Screen Prevention: Storage-safe, non-blocking watchdog & genuine asset mismatch recovery
+    // Failsafe White Screen Prevention: Intercept chunk/script mismatches immediately
     (function() {
-      var retryCountKey = 'next_boot_retry_count';
-      var retryTimeKey = 'next_boot_retry_at';
-      var isRecovering = false;
-      var hasScriptError = false;
-      window.__NEXT_APP_MOUNTED = false;
-      window.__PENDING_ANDROID_FCM_TOKENS = window.__PENDING_ANDROID_FCM_TOKENS || [];
-      window.__PENDING_DEEP_LINKS = window.__PENDING_DEEP_LINKS || [];
-
-      if (typeof window.setAndroidFCMToken !== 'function') {
-        window.setAndroidFCMToken = function(token) {
-          if (token && typeof token === 'string') {
-            window.__PENDING_ANDROID_FCM_TOKENS.push(token);
-          }
-        };
-      }
-      if (typeof window.__handleDeepLink !== 'function') {
-        window.__handleDeepLink = function(url) {
-          if (url && typeof url === 'string') {
-            window.__PENDING_DEEP_LINKS.push(url);
-          }
-        };
-      }
-      if (typeof window.handleDeepLink !== 'function') {
-        window.handleDeepLink = window.__handleDeepLink;
-      }
-
-      function safeGetSession(key) {
-        try { return window.sessionStorage ? window.sessionStorage.getItem(key) : null; } catch (_) { return null; }
-      }
-      function safeSetSession(key, val) {
-        try { if (window.sessionStorage) window.sessionStorage.setItem(key, val); } catch (_) {}
-      }
-      function safeGetLocal(key) {
-        try { return window.localStorage ? window.localStorage.getItem(key) : null; } catch (_) { return null; }
-      }
-
-      function clearSwAndCaches() {
-        var tasks = [];
-        try {
-          if ('serviceWorker' in navigator && navigator.serviceWorker) {
-            tasks.push(
-              navigator.serviceWorker.getRegistrations().then(function(regs) {
-                return Promise.all(regs.map(function(r) { return r.unregister(); }));
-              }).catch(function() {})
-            );
-          }
-        } catch (_) {}
-        try {
-          if ('caches' in window && window.caches) {
-            tasks.push(
-              window.caches.keys().then(function(names) {
-                return Promise.all(names.map(function(n) { return window.caches.delete(n); }));
-              }).catch(function() {})
-            );
-          }
-        } catch (_) {}
-        return Promise.all(tasks);
-      }
-
-      function buildBustUrl() {
-        try {
-          var url = new URL(window.location.href);
-          url.searchParams.set('_bust', String(Date.now()));
-          return url.toString();
-        } catch (_) {
-          return window.location.origin + window.location.pathname + '?_bust=' + Date.now() + window.location.hash;
-        }
-      }
-
-      function canAutoRetry() {
-        var now = Date.now();
-        var lastAt = Number(safeGetSession(retryTimeKey) || '0');
-        var count = Number(safeGetSession(retryCountKey) || '0');
-        if (now - lastAt > 60000) count = 0;
-        if (count >= 2 || now - lastAt < 4000) return false;
-        safeSetSession(retryCountKey, String(count + 1));
-        safeSetSession(retryTimeKey, String(now));
-        return true;
-      }
-
+      var reloadLockKey = 'next_chunk_reload_lock';
       function triggerFailsafeReload(reason) {
-        if (isRecovering || window.__NEXT_APP_MOUNTED) return;
-        if (navigator.onLine !== false && canAutoRetry()) {
-          isRecovering = true;
-          console.warn('[White Screen Prevention] Recovering from asset error:', reason);
-          var go = function() { window.location.replace(buildBustUrl()); };
-          try {
-            clearSwAndCaches().then(go, go);
-          } catch (_) {
-            go();
+        var lastReload = Number(sessionStorage.getItem(reloadLockKey) || '0');
+        if (Date.now() - lastReload > 8000) {
+          sessionStorage.setItem(reloadLockKey, String(Date.now()));
+          console.warn('⚠️ [White Screen Prevention] Reloading due to chunk error:', reason);
+          if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.getRegistrations().then(function(regs) {
+              regs.forEach(function(r) { r.unregister(); });
+            });
           }
+          if ('caches' in window) {
+            caches.keys().then(function(names) {
+              names.forEach(function(n) { caches.delete(n); });
+            });
+          }
+          var cleanUrl = window.location.origin + window.location.pathname + '?_bust=' + Date.now() + window.location.hash;
+          window.location.replace(cleanUrl);
         }
       }
 
-      // Catch genuine bundle load failures before React mounts
       window.addEventListener('error', function(e) {
-        var target = e && e.target;
-        if (target && target.tagName === 'SCRIPT') {
-          var src = target.src || '';
-          if (src.indexOf(window.location.origin) === 0 || src.indexOf('/assets/') > -1 || src.indexOf('/src/') > -1) {
-            hasScriptError = true;
-            triggerFailsafeReload('Script load failed: ' + src);
-            return;
-          }
-        }
         var msg = (e && (e.message || (e.error && e.error.message))) ? String(e.message || e.error.message) : '';
-        if (msg.indexOf('dynamically imported module') > -1 || msg.indexOf('Loading chunk') > -1 || msg.indexOf('Importing a module script failed') > -1) {
-          hasScriptError = true;
+        if (msg.indexOf('dynamically imported module') > -1 || msg.indexOf('Loading chunk') > -1 || msg.indexOf('Importing a module script failed') > -1 || msg.indexOf('SyntaxError') > -1) {
           triggerFailsafeReload(msg);
         }
       }, true);
@@ -124,50 +41,9 @@
       window.addEventListener('unhandledrejection', function(e) {
         var reasonMsg = (e && e.reason) ? String(e.reason.message || e.reason) : '';
         if (reasonMsg.indexOf('dynamically imported module') > -1 || reasonMsg.indexOf('Loading chunk') > -1 || reasonMsg.indexOf('Importing a module script failed') > -1) {
-          hasScriptError = true;
           triggerFailsafeReload(reasonMsg);
         }
       });
-
-      // Generous 30s White-screen watchdog: ONLY runs if React has NOT mounted yet (never interrupts slow working mount!)
-      setTimeout(function() {
-        if (window.__NEXT_APP_MOUNTED) return;
-        var root = document.getElementById('root');
-        if (!root) return;
-
-        if (hasScriptError && navigator.onLine !== false && canAutoRetry()) {
-          var go = function() { window.location.replace(buildBustUrl()); };
-          try {
-            clearSwAndCaches().then(go, go);
-          } catch (_) {
-            go();
-          }
-          return;
-        }
-
-        var isDark = safeGetLocal('next_media_theme') === 'dark';
-        root.innerHTML =
-          '<div style="min-height:100%;height:100%;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:' + (isDark ? '#000000' : '#f0f2f5') + ';font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;">' +
-            '<div style="max-width:380px;width:100%;background:' + (isDark ? '#18191a' : '#ffffff') + ';border-radius:20px;padding:28px;text-align:center;box-shadow:0 10px 30px rgba(0,0,0,0.12);">' +
-              '<img src="/Next-AppLogo.jpg" alt="Next" style="width:56px;height:56px;margin:0 auto 14px;border-radius:16px;object-fit:cover;box-shadow:0 6px 18px rgba(24,119,242,0.22);" />' +
-              '<h2 style="margin:0 0 8px;font-size:19px;font-weight:800;color:' + (isDark ? '#f3f4f6' : '#111827') + ';">Connection Slow or Cache Stale</h2>' +
-              '<p style="margin:0 0 20px;font-size:13px;color:' + (isDark ? '#9ca3af' : '#4b5563') + ';line-height:1.5;">ইন্টারনেট ধীরগতির কারণে বা পুরনো ক্যাশের জন্য অ্যাপ লোড হতে সময় লাগছে। আবার চেষ্টা করতে নিচের বাটনে চাপ দিন।</p>' +
-              '<button id="next-watchdog-reload-btn" style="width:100%;padding:12px 16px;border:none;border-radius:12px;background:#1877F2;color:#fff;font-weight:700;font-size:14px;cursor:pointer;">Refresh &amp; Retry Now</button>' +
-            '</div>' +
-          '</div>';
-        var btn = document.getElementById('next-watchdog-reload-btn');
-        if (btn) {
-          btn.addEventListener('click', function() {
-            btn.textContent = 'Retrying...';
-            var go = function() { window.location.replace(buildBustUrl()); };
-            try {
-              clearSwAndCaches().then(go, go);
-            } catch (_) {
-              go();
-            }
-          });
-        }
-      }, 30000);
     })();
   </script>
   
@@ -534,37 +410,30 @@
   <meta name="theme-color" content="#1877F2">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/src/index.css">
+  <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-1044610166642937" crossorigin="anonymous"></script>
   <script>
-    // Load Google Fonts non-blockingly after initial paint so BD carrier/ISP stalls never freeze WebView
-    (function() {
-      var loadFonts = function() {
-        try {
-          if (document.getElementById('next-inter-font')) return;
-          var l = document.createElement('link');
-          l.id = 'next-inter-font';
-          l.rel = 'stylesheet';
-          l.href = 'https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap';
-          document.head.appendChild(l);
-        } catch (_) {}
-      };
-      if (document.readyState === 'complete') {
-        setTimeout(loadFonts, 300);
-      } else {
-        window.addEventListener('load', function() { setTimeout(loadFonts, 300); }, { once: true });
-      }
-    })();
-
-    // Clean up legacy deep-link query params without hijacking navigation on direct browser visits
     (function() {
       try {
-        var search = window.location.search || '';
-        if (search.indexOf('fallback=1') > -1 && window.history && window.history.replaceState) {
-          var cleanUrl = new URL(window.location.href);
-          cleanUrl.searchParams.delete('fallback');
-          window.history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+        var userAgent = navigator.userAgent || navigator.vendor || window.opera;
+        var isAndroid = /android/i.test(userAgent);
+        var isBot = /bot|googlebot|crawler|spider|robot|crawling|facebook|twitter|whatsapp|telegram/i.test(userAgent);
+        var path = window.location.pathname;
+        var search = window.location.search;
+        var isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone || document.referrer.includes('android-app://');
+        var isWebview = (userAgent.indexOf('wv') > -1) || (userAgent.indexOf('Android') > -1 && userAgent.indexOf('Version/') > -1) || userAgent.indexOf('Themes') > -1;
+
+        if (isAndroid && !isBot && !isStandalone && !isWebview && search.indexOf('fallback=1') === -1 && search.indexOf('app=1') === -1) {
+          // Check if it's a sharable content path
+          if (path.startsWith('/post') || path.startsWith('/reels') || path.startsWith('/messages')) {
+            var fallbackUrl = window.location.href + (search ? '&' : '?') + 'fallback=1';
+            // Trigger Android intent
+            var intentUrl = "intent://" + window.location.host + path + search + "#Intent;scheme=https;package=next.isbest;S.browser_fallback_url=" + encodeURIComponent(fallbackUrl) + ";end";
+            window.location.replace(intentUrl);
+          }
         }
-      } catch (_) {}
+      } catch (e) { console.error('Deep link error', e); }
     })();
   </script>
 </head>
@@ -649,36 +518,7 @@
     </div>
   </noscript>
 
-  <div id="root">
-    <div id="next-boot-splash" style="width:100%;height:100%;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#f0f2f5;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;">
-      <style>@keyframes nextBootSpin{to{transform:rotate(360deg)}}</style>
-      <div style="position:relative;width:64px;height:64px;display:flex;align-items:center;justify-content:center;">
-        <div style="width:64px;height:64px;border-radius:9999px;border:4px solid rgba(24,119,242,0.18);border-top-color:#1877F2;animation:nextBootSpin 0.8s linear infinite;box-sizing:border-box;"></div>
-        <img src="/Next-AppLogo.jpg" alt="Next" style="position:absolute;width:44px;height:44px;border-radius:9999px;object-fit:cover;box-shadow:0 4px 14px rgba(24,119,242,0.22);" />
-      </div>
-      <div style="font-size:13px;font-weight:700;color:#65676B;letter-spacing:0.02em;">Opening Next...</div>
-    </div>
-  </div>
-  <script>
-    (function() {
-      try {
-        if (localStorage.getItem('next_media_theme') === 'dark') {
-          document.documentElement.classList.add('dark');
-          document.body.style.backgroundColor = '#000000';
-          var s = document.getElementById('next-boot-splash');
-          if (s) s.style.background = '#000000';
-        }
-      } catch (_) {}
-    })();
-  </script>
-  <script nomodule>
-    (function() {
-      var r = document.getElementById('root');
-      if (r) {
-        r.innerHTML = '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#f0f2f5;font-family:sans-serif;text-align:center;"><div style="max-width:380px;background:#fff;padding:24px;border-radius:16px;"><h2 style="margin:0 0 8px;color:#111827;">Browser Update Needed</h2><p style="margin:0;color:#4b5563;font-size:14px;">Please update your browser or Android System WebView from Google Play Store to open Next.</p></div></div>';
-      }
-    })();
-  </script>
+  <div id="root"></div>
   <script type="module" src="/src/index.tsx"></script>
 </body>
 </html>

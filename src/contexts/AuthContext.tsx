@@ -1,13 +1,6 @@
 
 import React, { createContext, useContext } from 'react';
 import { UserProfile as User } from '@/types';
-import {
-  AnyNextoEmoteId,
-  DEFAULT_ROBOT_BRIGHTNESS,
-  DEFAULT_ROBOT_EMOTE,
-  DEFAULT_ROBOT_MODE,
-  NextoRobotMode,
-} from '@/lib/nextoConfig';
 
 export interface AuthContextType {
   currentUser: User | null;
@@ -30,18 +23,8 @@ export interface ThemeContextType {
   toggleDesktopMode: () => void;
   nextoEnabled: boolean;
   toggleNexto: () => void;
-  robotMode: NextoRobotMode;
-  setRobotMode: (mode: NextoRobotMode) => void;
   robotSize: number;
   setRobotSize: (size: number) => void;
-  robotBrightness: number;
-  setRobotBrightness: (brightness: number) => void;
-  robotEmote: AnyNextoEmoteId;
-  setRobotEmote: (emote: AnyNextoEmoteId) => void;
-  robotEmoteEnabled: boolean;
-  setRobotEmoteEnabled: (enabled: boolean) => void;
-  robotEmoteNonce: number;
-  triggerRobotEmote: () => void;
   bottomBarSize: 'small' | 'medium' | 'large';
   setBottomBarSize: (size: 'small' | 'medium' | 'large') => void;
   iconColor: string;
@@ -64,14 +47,6 @@ export interface ThemeContextType {
   setCompactFeed: (val: boolean) => void;
   showAllReels: boolean;
   setShowAllReels: (val: boolean) => void;
-  autoLoginOnReinstall: boolean;
-  setAutoLoginOnReinstall: (val: boolean) => void;
-  textSize: 'normal' | 'large' | 'extra-large';
-  setTextSize: (size: 'normal' | 'large' | 'extra-large') => void;
-  messageAlerts: boolean;
-  setMessageAlerts: (val: boolean) => void;
-  mentionAlerts: boolean;
-  setMentionAlerts: (val: boolean) => void;
 }
 
 export const ThemeContext = createContext<ThemeContextType>({ 
@@ -81,18 +56,8 @@ export const ThemeContext = createContext<ThemeContextType>({
   toggleDesktopMode: () => {},
   nextoEnabled: true,
   toggleNexto: () => {},
-  robotMode: DEFAULT_ROBOT_MODE,
-  setRobotMode: () => {},
   robotSize: 80,
   setRobotSize: () => {},
-  robotBrightness: DEFAULT_ROBOT_BRIGHTNESS,
-  setRobotBrightness: () => {},
-  robotEmote: DEFAULT_ROBOT_EMOTE,
-  setRobotEmote: () => {},
-  robotEmoteEnabled: true,
-  setRobotEmoteEnabled: () => {},
-  robotEmoteNonce: 0,
-  triggerRobotEmote: () => {},
   bottomBarSize: 'medium',
   setBottomBarSize: () => {},
   iconColor: '#1877F2',
@@ -115,14 +80,6 @@ export const ThemeContext = createContext<ThemeContextType>({
   setCompactFeed: () => {},
   showAllReels: false,
   setShowAllReels: () => {},
-  autoLoginOnReinstall: false,
-  setAutoLoginOnReinstall: () => {},
-  textSize: 'normal',
-  setTextSize: () => {},
-  messageAlerts: true,
-  setMessageAlerts: () => {},
-  mentionAlerts: true,
-  setMentionAlerts: () => {},
 });
 
 export const useTheme = () => useContext(ThemeContext);

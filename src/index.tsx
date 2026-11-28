@@ -6,15 +6,10 @@ import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client
 import { createAsyncStoragePersister } from '@tanstack/query-async-storage-persister';
 import * as idb from 'idb-keyval';
 import { registerSW } from 'virtual:pwa-register';
-import { safeSessionGet, safeSessionSet } from './lib/safeStorage';
 
 // 1. Immediate Top-Level Chunk Loading Failure Handler (Prevents White Screen on deployment updates)
 const handleTopLevelChunkFailure = async (err: any) => {
   const msg = String(err?.message || err?.reason?.message || err || '');
-  const filename = String(err?.filename || '');
-  const isExternalScript = filename && !filename.startsWith(window.location.origin);
-  if (isExternalScript) return;
-
   const isChunkErr =
     msg.includes('Failed to fetch dynamically imported module') ||
     msg.includes('error loading dynamically imported module') ||
@@ -22,24 +17,17 @@ const handleTopLevelChunkFailure = async (err: any) => {
     msg.includes('Importing a module script failed');
 
   if (isChunkErr) {
-    // Never interrupt an active Cinema or Meet session with an automatic reload
-    const currentPath = window.location.pathname || '/';
-    if (currentPath.startsWith('/cinema') || currentPath.startsWith('/meet')) {
-      console.warn('⚠️ [Deploy Recovery] Chunk warning during active session, skipping auto-reload:', msg);
-      return;
-    }
-
     console.warn("⚠️ [Deploy Recovery] Chunk load failure intercepted. Cleaning transient script cache...", msg);
     const reloadKey = 'chunk_reload_lock_root';
-    const lastReload = Number(safeSessionGet(reloadKey) || '0');
-    if (navigator.onLine && Date.now() - lastReload > 15000) {
-      safeSessionSet(reloadKey, String(Date.now()));
-      try {
-        if ('caches' in window && window.caches) {
-          const names = await window.caches.keys();
-          await Promise.all(names.map(n => window.caches.delete(n)));
-        }
-      } catch (_) {}
+    const lastReload = Number(sessionStorage.getItem(reloadKey) || '0');
+    if (Date.now() - lastReload > 8000) {
+      sessionStorage.setItem(reloadKey, String(Date.now()));
+      if ('caches' in window) {
+        try {
+          const names = await caches.keys();
+          await Promise.all(names.map(n => caches.delete(n)));
+        } catch (_) {}
+      }
       window.location.reload();
     }
   }
@@ -64,14 +52,11 @@ const queryClient = new QueryClient({
   },
 });
 
-// 2. Safe IndexedDB Persister (Never throws, hangs, or corrupts React mount)
+// 2. Safe IndexedDB Persister (Never throws or corrupts React mount)
 const idbStorage = {
   getItem: async (key: string) => {
     try {
-      const val = await Promise.race([
-        idb.get(key),
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
-      ]);
+      const val = await idb.get(key);
       return val ?? null;
     } catch (e) {
       console.warn("idbStorage read error handled safely:", e);
@@ -80,20 +65,14 @@ const idbStorage = {
   },
   setItem: async (key: string, value: any) => {
     try {
-      await Promise.race([
-        idb.set(key, value),
-        new Promise<void>((resolve) => setTimeout(resolve, 1500)),
-      ]);
+      await idb.set(key, value);
     } catch (e) {
       console.warn("idbStorage write warning:", e);
     }
   },
   removeItem: async (key: string) => {
     try {
-      await Promise.race([
-        idb.del(key),
-        new Promise<void>((resolve) => setTimeout(resolve, 1500)),
-      ]);
+      await idb.del(key);
     } catch (e) {
       console.warn("idbStorage delete warning:", e);
     }
@@ -110,78 +89,26 @@ if (typeof navigator !== 'undefined' && navigator.storage && navigator.storage.p
   navigator.storage.persist().catch(() => {});
 }
 
-import {
-  checkRelatedAppsForUninstall,
-  handleAppInstalledForReinstallCheck,
-  handleBeforeInstallPromptForReinstallCheck,
-  isStandaloneMode,
-  markPwaInstalled,
-} from './lib/pwaInstallAuth';
-
-// Global listener for PWA install prompt & uninstall/reinstall detection
+// Global listener for PWA install prompt
 (window as any).deferredInstallPrompt = null;
 window.addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault();
   (window as any).deferredInstallPrompt = e;
-  handleBeforeInstallPromptForReinstallCheck().catch(() => {});
 });
-
-window.addEventListener('appinstalled', () => {
-  (window as any).deferredInstallPrompt = null;
-  handleAppInstalledForReinstallCheck().catch(() => {});
-});
-
-const uaString = typeof navigator !== 'undefined' ? navigator.userAgent : '';
-const isNativeWebView = typeof window !== 'undefined' && (
-  Boolean((window as any).AndroidApp) ||
-  /\bNextAndroid\b/i.test(uaString) ||
-  /;\s*wv\b/i.test(uaString) ||
-  /\bwv\b/i.test(uaString) ||
-  (/\bAndroid\b/i.test(uaString) && /\bVersion\/[0-9.]+\b/i.test(uaString) && !/\bEdgA\/|\bOPR\/|\bSamsungBrowser\//i.test(uaString))
-);
-
-try {
-  if (isStandaloneMode()) {
-    markPwaInstalled();
-  } else if (!isNativeWebView) {
-    checkRelatedAppsForUninstall().catch(() => {});
-  }
-} catch (_) {}
 
 // Expose queryClient globally
 (window as any).queryClient = queryClient;
 
-// 3. Register PWA service worker safely; in Android WebView wrappers, clear stale SWs so WebApp updates never trap on old HTML
-try {
-  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && navigator.serviceWorker) {
-    if (isNativeWebView) {
-      navigator.serviceWorker.getRegistrations().then((regs) => {
-        regs.forEach((r) => r.unregister().catch(() => {}));
-      }).catch(() => {});
-    } else {
-      const hadControllerAtBoot = Boolean(navigator.serviceWorker.controller);
-      registerSW({
-        onNeedRefresh() {
-          window.dispatchEvent(new CustomEvent('next_sw_updated'));
-        },
-        onOfflineReady() {},
-      });
-
-      navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (hadControllerAtBoot) {
-          window.dispatchEvent(new CustomEvent('next_sw_updated'));
-        }
-      });
-      navigator.serviceWorker.addEventListener('message', (event) => {
-        if (event.data?.type === 'SW_UPDATED') {
-          window.dispatchEvent(new CustomEvent('next_sw_updated', { detail: { version: event.data.version } }));
-        }
-      });
-    }
-  }
-} catch (swErr) {
-  console.warn('ServiceWorker registration skipped in restricted environment:', swErr);
-}
+// 3. Register PWA service worker with auto-update
+const updateSW = registerSW({
+  onNeedRefresh() {
+    console.log("New version available, auto updating Service Worker...");
+    updateSW(true);
+  },
+  onOfflineReady() {
+    console.log('App is ready to work offline');
+  },
+});
 
 const rootElement = document.getElementById('root');
 if (!rootElement) {
@@ -214,12 +141,10 @@ class ErrorBoundary extends React.Component<{ children: React.ReactNode }, Error
         const regs = await navigator.serviceWorker.getRegistrations();
         await Promise.all(regs.map(r => r.unregister()));
       }
-      try {
-        if ('caches' in window && window.caches) {
-          const names = await window.caches.keys();
-          await Promise.all(names.map(n => window.caches.delete(n)));
-        }
-      } catch (_) {}
+      if ('caches' in window) {
+        const names = await caches.keys();
+        await Promise.all(names.map(n => caches.delete(n)));
+      }
     } catch (_) {}
     const cleanUrl = window.location.origin + window.location.pathname + '?_bust=' + Date.now() + window.location.hash;
     window.location.replace(cleanUrl);
@@ -271,28 +196,16 @@ class ErrorBoundary extends React.Component<{ children: React.ReactNode }, Error
 import { UploadProvider } from './contexts/UploadContext';
 import { Toaster } from 'sonner';
 
-try {
-  const root = ReactDOM.createRoot(rootElement);
-  root.render(
-    <React.StrictMode>
-      <ErrorBoundary>
-        <PersistQueryClientProvider client={queryClient} persistOptions={{ persister }}>
-          <UploadProvider>
-            <Toaster position="top-center" richColors theme="system" />
-            <App />
-          </UploadProvider>
-        </PersistQueryClientProvider>
-      </ErrorBoundary>
-    </React.StrictMode>
-  );
-} catch (bootErr: any) {
-  console.error('Fatal boot render error:', bootErr);
-  rootElement.innerHTML =
-    '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#f0f2f5;font-family:sans-serif;text-align:center;">' +
-      '<div style="max-width:360px;background:#fff;padding:24px;border-radius:18px;box-shadow:0 8px 24px rgba(0,0,0,0.1);">' +
-        '<h2 style="margin:0 0 8px;font-size:18px;font-weight:700;color:#111827;">Next Update Ready</h2>' +
-        '<p style="margin:0 0 16px;font-size:13px;color:#4b5563;">Tap below to refresh and open the latest version.</p>' +
-        '<button onclick="window.location.reload()" style="width:100%;padding:12px;border:none;border-radius:12px;background:#1877F2;color:#fff;font-weight:700;cursor:pointer;">Reload App</button>' +
-      '</div>' +
-    '</div>';
-}
+const root = ReactDOM.createRoot(rootElement);
+root.render(
+  <React.StrictMode>
+    <ErrorBoundary>
+      <PersistQueryClientProvider client={queryClient} persistOptions={{ persister }}>
+        <UploadProvider>
+          <Toaster position="top-center" richColors theme="system" />
+          <App />
+        </UploadProvider>
+      </PersistQueryClientProvider>
+    </ErrorBoundary>
+  </React.StrictMode>
+);

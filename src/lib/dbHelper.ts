@@ -2,29 +2,19 @@ import { addDoc, collection } from 'firebase/firestore';
 import { db } from './firebase';
 import { supabase } from './supabase';
 import { localDB, saveLocalConversation } from './dexie';
-import { safeLocalGet, safeLocalRemove, safeLocalSet } from './safeStorage';
 
 const DB_SWITCH_KEY = 'next_media_db_fallback';
-const DB_SWITCH_EXPIRY = 2 * 60 * 1000; // 2 minutes temporary fallback only
-
-const safeRandomUUID = (): string => {
-  try {
-    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-      return crypto.randomUUID();
-    }
-  } catch {}
-  return `id_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-};
+const DB_SWITCH_EXPIRY = 24 * 60 * 60 * 1000; // 24 hours
 
 export const getActiveDB = (): 'firebase' | 'supabase' => {
   try {
-    const data = safeLocalGet(DB_SWITCH_KEY);
+    const data = localStorage.getItem(DB_SWITCH_KEY);
     if (data) {
       const parsed = JSON.parse(data);
       if (Date.now() - parsed.timestamp < DB_SWITCH_EXPIRY) {
         return parsed.db;
       } else {
-        safeLocalRemove(DB_SWITCH_KEY);
+        localStorage.removeItem(DB_SWITCH_KEY);
       }
     }
   } catch (e) {
@@ -33,21 +23,19 @@ export const getActiveDB = (): 'firebase' | 'supabase' => {
   return 'firebase';
 };
 
-export const clearDBFallback = () => {
-  safeLocalRemove(DB_SWITCH_KEY);
-};
-
 export const switchDB = (from: 'firebase' | 'supabase') => {
   const currentDB = getActiveDB();
   if (currentDB === from) {
     const nextDB = currentDB === 'firebase' ? 'supabase' : 'firebase';
     try {
-      safeLocalSet(DB_SWITCH_KEY, JSON.stringify({
+      localStorage.setItem(DB_SWITCH_KEY, JSON.stringify({
         db: nextDB,
         timestamp: Date.now()
       }));
       console.warn(`Switched active database to: ${nextDB}`);
-    } catch (e) {}
+    } catch (e) {
+      console.error("Failed to save DB fallback state", e);
+    }
   }
 };
 
@@ -57,39 +45,44 @@ export const dualWritePost = async (postData: any) => {
   try {
     postRef = await addDoc(collection(db, 'posts'), postData);
   } catch (err) {
-    console.error("Firebase write failed:", err);
+    console.error("Firebase write failed, switching DB:", err);
+    switchDB('firebase');
   }
-
-  // 2. Write to Supabase (Backup with schema-safe fields)
+  
+  // 2. Write to Supabase (Backup)
   try {
-    let createdIso = new Date().toISOString();
-    if (postData.created_at && typeof postData.created_at === 'string') {
-      createdIso = postData.created_at;
-    } else if (postData.created_at?.toDate) {
-      try { createdIso = postData.created_at.toDate().toISOString(); } catch {}
+    const supabaseData = { ...postData };
+    if (supabaseData.created_at && typeof supabaseData.created_at !== 'string' && supabaseData.created_at.toDate) {
+       supabaseData.created_at = supabaseData.created_at.toDate().toISOString();
+    } else if (!supabaseData.created_at || supabaseData.created_at?.isEqual) {
+       supabaseData.created_at = new Date().toISOString();
     }
 
-    const userId = postData.user_id || postData.userId;
-    const basePayload: Record<string, any> = {
-      id: postRef?.id || safeRandomUUID(),
-      user_id: userId,
-      content: postData.content || '',
-      media_url: postData.media_url || postData.image_url || postData.video_url || null,
-      media_type: postData.media_type || 'text',
-      created_at: createdIso,
+    if (!supabaseData.user_id && supabaseData.userId) {
+      supabaseData.user_id = supabaseData.userId;
+    }
+    
+    const payload: any = {
+      ...supabaseData
     };
 
-    const fullPayload = postData.category
-      ? { ...basePayload, category: postData.category }
-      : basePayload;
+    if (postRef?.id) {
+      payload.id = postRef.id;
+    } else {
+      payload.id = crypto.randomUUID();
+    }
 
-    const { error } = await supabase.from('posts').insert(fullPayload);
-    if (error && postData.category && (error.message || '').toLowerCase().includes('category')) {
-      const { error: retryErr } = await supabase.from('posts').insert(basePayload);
-      if (retryErr && !postRef) throw retryErr;
-    } else if (error) {
-      console.warn('Supabase dual-write warning (posts):', error.message || error);
-      if (!postRef) throw error;
+    delete payload.views;
+    delete payload.source_type;
+    delete payload.youtube_id;
+    delete payload.firebase_id;
+
+    const { error } = await supabase.from('posts').insert(payload);
+    if (error) {
+      console.warn('Supabase dual-write error (posts):', error.message || error);
+      if (!postRef) throw error; // If Firebase also failed, throw the error
+    } else {
+      console.log('Successfully written to Supabase posts!');
     }
   } catch (error) {
     console.error('Supabase dual-write catch (posts):', error);
@@ -102,7 +95,7 @@ export const dualWritePost = async (postData: any) => {
  * Writes a chat message directly to Dexie (instant local cache) and Supabase `messages` (100% Supabase, no Firestore).
  */
 export const writeSupabaseMessage = async (messageData: any) => {
-  const msgRefId = messageData.id || safeRandomUUID();
+  const msgRefId = messageData.id || crypto.randomUUID();
 
   let createdAtStr = new Date().toISOString();
   if (messageData.created_at && typeof messageData.created_at === 'string') {

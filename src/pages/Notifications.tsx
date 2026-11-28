@@ -9,8 +9,7 @@ import { useGlobalStore } from '@/store/useGlobalStore';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ProfileAvatar } from '@/components/ProfileAvatar';
-import { formatTime, getSafeMessagePreview } from '@/lib/utils';
-import { safeLocalGet, safeLocalSet } from '@/lib/safeStorage';
+import { formatTime } from '@/lib/utils';
 
 const Notifications: React.FC = () => {
   const { currentUser } = useAuth();
@@ -53,12 +52,9 @@ const Notifications: React.FC = () => {
         } catch {}
       }
 
-      let locallyReadIds = new Set<string>();
-      try {
-        locallyReadIds = new Set<string>(
-          JSON.parse(safeLocalGet('read_msg_ids_' + currentUser.id) || '[]')
-        );
-      } catch {}
+      const locallyReadIds = new Set<string>(
+        JSON.parse(localStorage.getItem('read_msg_ids_' + currentUser.id) || '[]')
+      );
 
       const { data: supaUnreadMsgs } = await supabase
         .from('messages')
@@ -91,7 +87,7 @@ const Notifications: React.FC = () => {
             created_at: msg.created_at,
             is_read: false,
             real_msg_id: msg.id,
-            content: getSafeMessagePreview(msg)
+            content: msg.content || msg.text || 'sent you a message'
           });
         }
       });
@@ -121,14 +117,12 @@ const Notifications: React.FC = () => {
   const markMessageReadInSupabaseAndStore = async (msgId: string) => {
     if (!currentUser?.id) return;
     await supabase.from('messages').update({ is_read: true }).eq('id', msgId);
-    try {
-      const key = 'read_msg_ids_' + currentUser.id;
-      const list: string[] = JSON.parse(safeLocalGet(key) || '[]');
-      if (!list.includes(msgId)) {
-        list.push(msgId);
-        safeLocalSet(key, JSON.stringify(list.slice(-100)));
-      }
-    } catch {}
+    const key = 'read_msg_ids_' + currentUser.id;
+    const list: string[] = JSON.parse(localStorage.getItem(key) || '[]');
+    if (!list.includes(msgId)) {
+      list.push(msgId);
+      localStorage.setItem(key, JSON.stringify(list.slice(-100)));
+    }
     const store = useGlobalStore.getState();
     const updatedMessages = store.messages.map(m => (m.id === msgId ? { ...m, is_read: true } : m));
     const unreadCount = updatedMessages.filter(
@@ -180,11 +174,9 @@ const Notifications: React.FC = () => {
               .eq('is_read', false)
           ).catch(() => {})
         );
-        try {
-          const key = 'read_msg_ids_' + currentUser.id;
-          const list: string[] = JSON.parse(safeLocalGet(key) || '[]');
-          safeLocalSet(key, JSON.stringify([...new Set([...list, ...unreadMsgIds])].slice(-100)));
-        } catch {}
+        const key = 'read_msg_ids_' + currentUser.id;
+        const list: string[] = JSON.parse(localStorage.getItem(key) || '[]');
+        localStorage.setItem(key, JSON.stringify([...new Set([...list, ...unreadMsgIds])].slice(-100)));
 
         const store = useGlobalStore.getState();
         const updatedMessages = store.messages.map(m =>
@@ -223,7 +215,7 @@ const Notifications: React.FC = () => {
       case 'friend_request': return <><span className="font-bold">{userLabel}</span> sent you a friend request.</>;
       case 'friend_accept': return <><span className="font-bold">{userLabel}</span> accepted your friend request.</>;
       case 'story_view': return <><span className="font-bold">{userLabel}</span> viewed your story.</>;
-      case 'message': return <><span className="font-bold">{userLabel}</span>: {getSafeMessagePreview(n)}</>;
+      case 'message': return <><span className="font-bold">{userLabel}</span>: {n.content || 'sent you a message.'}</>;
       default: return <><span className="font-bold">{userLabel}</span> interacted with you.</>;
     }
   };
