@@ -18,8 +18,6 @@ import { collection, query, where, getDocs, deleteDoc, doc, getDoc, updateDoc } 
 import { updatePassword, signOut, signInWithEmailAndPassword } from 'firebase/auth';
 import { VerifiedBadge } from '@/components/VerifiedBadge';
 import { ProfileAvatar } from '@/components/ProfileAvatar';
-import { useContentFilter } from '@/hooks/useContentFilter';
-import ConfirmDialog from '@/components/ConfirmDialog';
 
 // Reusable Toggle Component
 const Toggle: React.FC<{ checked: boolean, onChange: () => void }> = ({ checked, onChange }) => (
@@ -72,33 +70,22 @@ const BlockedUsersSection: React.FC = () => {
     enabled: !!currentUser,
   });
 
-  const [unblockCandidate, setUnblockCandidate] = useState<any>(null);
-
-  const handleUnblock = async () => {
-    if (!currentUser || !unblockCandidate) return;
-    const target = unblockCandidate;
-    setUnblockCandidate(null);
-    try {
-      await deleteDoc(doc(db, 'friendships', target.friendshipId));
-      queryClient.invalidateQueries({ queryKey: ['blockedUsers'] });
-      queryClient.invalidateQueries({ queryKey: ['blockStatus'] });
-      queryClient.invalidateQueries({ queryKey: ['isBlockedByMe'] });
-      toast.success(`Unblocked @${target.username}`);
-    } catch (e) {
-      toast.error('Failed to unblock user.');
+  const handleUnblock = async (user: any) => {
+    if (!currentUser) return;
+    if (confirm('Are you sure you want to unblock this user?')) {
+      try {
+        await deleteDoc(doc(db, 'friendships', user.friendshipId));
+        queryClient.invalidateQueries({ queryKey: ['blockedUsers'] });
+        queryClient.invalidateQueries({ queryKey: ['blockStatus'] });
+        queryClient.invalidateQueries({ queryKey: ['isBlockedByMe'] });
+      } catch(e) {
+        toast.error('Failed to unblock user.');
+      }
     }
   };
 
   return (
     <Section title="Blocked Accounts">
-      <ConfirmDialog
-        isOpen={!!unblockCandidate}
-        title="Unblock User"
-        message={unblockCandidate ? `Are you sure you want to unblock @${unblockCandidate.username}?` : ''}
-        confirmText="Unblock"
-        onConfirm={handleUnblock}
-        onCancel={() => setUnblockCandidate(null)}
-      />
       {isLoading ? (
         <div className="p-8 text-center">
           <RefreshCw size={24} className="animate-spin mx-auto text-gray-400 mb-2" />
@@ -127,7 +114,7 @@ const BlockedUsersSection: React.FC = () => {
                 </div>
               </div>
               <button 
-                onClick={() => setUnblockCandidate(user)}
+                onClick={() => handleUnblock(user)}
                 className="px-4 py-1.5 bg-gray-100 dark:bg-gray-700 hover:bg-red-50 dark:hover:bg-red-900/20 text-gray-700 dark:text-gray-300 hover:text-red-500 dark:hover:text-red-400 font-bold text-sm rounded-lg transition-all"
               >
                 Unblock
@@ -225,25 +212,14 @@ const Settings: React.FC = () => {
     showAllReels, setShowAllReels
   } = useTheme();
   const { addUpload } = useUpload();
-  const { scanFile } = useContentFilter();
   const avatarInputRef = React.useRef<HTMLInputElement>(null);
-  const [textSize, setTextSize] = useState<'normal' | 'large' | 'extra-large'>(() => {
-    const saved = localStorage.getItem('next_media_textsize');
-    return (saved === 'large' || saved === 'extra-large') ? saved : 'normal';
-  });
-  const [msgAlertsEnabled, setMsgAlertsEnabled] = useState(() => localStorage.getItem('next_media_notif_messages') !== 'false');
-  const [mentionsEnabled, setMentionsEnabled] = useState(() => localStorage.getItem('next_media_notif_mentions') !== 'false');
+  const [textSize, setTextSize] = useState<'normal' | 'large' | 'extra-large'>('normal');
   const [activeTab, setActiveTab] = useState('display');
-  const [mobileShowDetail, setMobileShowDetail] = useState(false);
   const [subView, setSubView] = useState<'child-safety' | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [profile, setProfile] = useState<any>(null);
-  const [accountToRemove, setAccountToRemove] = useState<any>(null);
-  const [switchTargetAccount, setSwitchTargetAccount] = useState<any>(null);
-  const [switchPassword, setSwitchPassword] = useState('');
 
   useEffect(() => {
-    localStorage.setItem('next_media_textsize', textSize);
     document.documentElement.classList.remove('text-sm', 'text-base', 'text-lg');
     if (textSize === 'normal') document.documentElement.classList.add('text-sm');
     else if (textSize === 'large') document.documentElement.classList.add('text-base');
@@ -281,17 +257,18 @@ const Settings: React.FC = () => {
   const [addAccountError, setAddAccountError] = useState('');
   const [addAccountLoading, setAddAccountLoading] = useState(false);
 
-  // Auto-save current user metadata (never password) on load if not present
+  // Auto-save current user on load if not present
   useEffect(() => {
     if (currentUser && profile) {
       const exists = savedAccounts.some((a: any) => a.id === currentUser.id);
-      if (!exists) {
+      if (!exists && profile.password) {
         const currAny = currentUser as any;
         const newAcc = {
           id: currentUser.id,
           username: profile.username || currAny.username,
           display_name: profile.display_name || currAny.display_name,
           email: profile.email || currAny.email || `${profile.username || currAny.username}@nextmedia.app`,
+          password: profile.password,
           avatar_url: profile.avatar_url || currAny.avatar_url || ''
         };
         const updated = [...savedAccounts, newAcc];
@@ -301,19 +278,23 @@ const Settings: React.FC = () => {
     }
   }, [currentUser, profile, savedAccounts]);
 
-  const executeSwitchAccount = async (targetAccount: any, enteredPassword: string) => {
-    if (!targetAccount?.email || !enteredPassword) {
-      toast.error('Please enter your password to switch accounts.');
+  const handleSwitchAccount = async (targetAccount: any) => {
+    if (!targetAccount.email || !targetAccount.password) {
+      toast.error('Cannot switch: missing credentials. Please log in again.');
       return;
     }
-
+    
     setIsSwitching(true);
     const toastId = toast.loading(`Switching to @${targetAccount.username}...`);
-
+    
     try {
+      // 1. Clear current user profile and auth
       await signOut(auth);
-      const result = await signInWithEmailAndPassword(auth, targetAccount.email, enteredPassword);
-
+      
+      // 2. Sign in to target
+      const result = await signInWithEmailAndPassword(auth, targetAccount.email, targetAccount.password);
+      
+      // 3. Clear react-query cache completely to delete all old data cache
       queryClient.clear();
       try {
         const idb = await import('idb-keyval');
@@ -321,55 +302,53 @@ const Settings: React.FC = () => {
       } catch (e) {
         console.error(e);
       }
-
+      
+      // 4. Update state and localStorage
       const userDoc = await getDoc(doc(db, 'profiles', result.user.uid));
       if (userDoc.exists()) {
-        const profileData = { ...userDoc.data() };
-        delete (profileData as any).password;
+        const profileData = userDoc.data();
         const freshUser = { id: userDoc.id, ...profileData };
-
+        
+        // Ensure accurate state
         const updatedAccounts = savedAccounts.map((acc: any) => {
-          const cleanAcc = { ...acc };
-          delete cleanAcc.password;
-          if (cleanAcc.id === targetAccount.id) {
+          if (acc.id === targetAccount.id) {
             return {
-              ...cleanAcc,
+              ...acc,
               display_name: profileData.display_name,
-              avatar_url: profileData.avatar_url || cleanAcc.avatar_url
+              avatar_url: profileData.avatar_url || acc.avatar_url
             };
           }
-          return cleanAcc;
+          return acc;
         });
 
+        // Preserve system settings
         const savedTheme = localStorage.getItem('next_media_theme');
         const savedDesktop = localStorage.getItem('next_media_desktop');
         const savedNexto = localStorage.getItem('next_media_nexto');
         const savedKeyboard = localStorage.getItem('saved_keyboard_height');
-        const savedTextSize = localStorage.getItem('next_media_textsize');
 
+        // Wipe local storage clean
         localStorage.clear();
         sessionStorage.clear();
 
+        // Restore preserved keys
         localStorage.setItem('next_saved_accounts', JSON.stringify(updatedAccounts));
         if (savedTheme) localStorage.setItem('next_media_theme', savedTheme);
         if (savedDesktop) localStorage.setItem('next_media_desktop', savedDesktop);
         if (savedNexto) localStorage.setItem('next_media_nexto', savedNexto);
         if (savedKeyboard) localStorage.setItem('saved_keyboard_height', savedKeyboard);
-        if (savedTextSize) localStorage.setItem('next_media_textsize', savedTextSize);
-
+        
         localStorage.setItem('next_media_user', JSON.stringify(freshUser));
         setCurrentUser(freshUser as any);
       }
-
-      setSwitchTargetAccount(null);
-      setSwitchPassword('');
+      
       toast.success(`Switched to @${targetAccount.username}!`, { id: toastId });
       setTimeout(() => {
         window.location.href = '/';
-      }, 400);
+      }, 500);
     } catch (err: any) {
       console.error(err);
-      toast.error(`Switch failed: ${err?.message || 'Invalid credentials'}`, { id: toastId });
+      toast.error(`Switch failed: ${err.message}`, { id: toastId });
     } finally {
       setIsSwitching(false);
     }
@@ -380,70 +359,66 @@ const Settings: React.FC = () => {
     setAddAccountError('');
     setAddAccountLoading(true);
 
-    const rawInput = addAccountUsername.trim();
-    if (!rawInput || !addAccountPassword) {
+    if (!addAccountUsername || !addAccountPassword) {
       setAddAccountError('Please enter both username/email and password.');
       setAddAccountLoading(false);
       return;
     }
 
     try {
-      let profileDoc: any = null;
-      let profileData: any = null;
+      const q = query(collection(db, 'profiles'), where('username', '==', addAccountUsername.toLowerCase()));
+      const querySnapshot = await getDocs(q);
+      
+      let profileDoc = null;
+      let profileData = null;
 
-      if (rawInput.includes('@')) {
-        const qEmail = query(collection(db, 'profiles'), where('email', '==', rawInput.toLowerCase()));
+      if (!querySnapshot.empty) {
+        profileDoc = querySnapshot.docs[0];
+        profileData = profileDoc.data();
+      } else {
+        const qEmail = query(collection(db, 'profiles'), where('email', '==', addAccountUsername.toLowerCase()));
         const snapEmail = await getDocs(qEmail);
         if (!snapEmail.empty) {
           profileDoc = snapEmail.docs[0];
           profileData = profileDoc.data();
         }
-      } else {
-        const q = query(collection(db, 'profiles'), where('username', '==', rawInput.toLowerCase()));
-        const querySnapshot = await getDocs(q);
-        if (!querySnapshot.empty) {
-          profileDoc = querySnapshot.docs[0];
-          profileData = profileDoc.data();
-        }
       }
 
-      const targetEmail = profileData?.email || (rawInput.includes('@') ? rawInput : `${rawInput.toLowerCase()}@nextmedia.app`);
-
-      await signOut(auth);
-      const result = await signInWithEmailAndPassword(auth, targetEmail, addAccountPassword);
-
-      if (!profileDoc) {
-        const byUid = await getDoc(doc(db, 'profiles', result.user.uid));
-        if (byUid.exists()) {
-          profileDoc = byUid;
-          profileData = byUid.data();
-        }
+      if (!profileDoc || !profileData) {
+        setAddAccountError('User not found.');
+        setAddAccountLoading(false);
+        return;
       }
 
-      const safeUsername = profileData?.username || rawInput.split('@')[0].toLowerCase();
-      const safeDisplayName = profileData?.display_name || safeUsername;
-      const safeAvatar = profileData?.avatar_url || `https://api.dicebear.com/7.x/avataaars/svg?seed=${safeUsername}`;
+      if (profileData.password !== addAccountPassword) {
+        setAddAccountError('Invalid password.');
+        setAddAccountLoading(false);
+        return;
+      }
 
+      const targetEmail = profileData.email || `${profileData.username}@nextmedia.app`;
       const newAcc = {
-        id: profileDoc?.id || result.user.uid,
-        username: safeUsername,
-        display_name: safeDisplayName,
+        id: profileDoc.id,
+        username: profileData.username,
+        display_name: profileData.display_name,
         email: targetEmail,
-        avatar_url: safeAvatar
+        password: addAccountPassword,
+        avatar_url: profileData.avatar_url || `https://api.dicebear.com/7.x/avataaars/svg?seed=${profileData.username}`
       };
 
-      const updatedList = [...savedAccounts].map((a: any) => {
-        const copy = { ...a };
-        delete copy.password;
-        return copy;
-      });
+      const updatedList = [...savedAccounts];
       const idx = updatedList.findIndex((a: any) => a.id === newAcc.id);
-      if (idx > -1) updatedList[idx] = { ...updatedList[idx], ...newAcc };
-      else updatedList.push(newAcc);
-
+      if (idx > -1) {
+        updatedList[idx] = { ...updatedList[idx], ...newAcc };
+      } else {
+        updatedList.push(newAcc);
+      }
       setSavedAccounts(updatedList);
       localStorage.setItem('next_saved_accounts', JSON.stringify(updatedList));
 
+      await signOut(auth);
+      const result = await signInWithEmailAndPassword(auth, targetEmail, addAccountPassword);
+      
       queryClient.clear();
       try {
         const idb = await import('idb-keyval');
@@ -451,41 +426,40 @@ const Settings: React.FC = () => {
       } catch (e) {
         console.error(e);
       }
+      
+      const freshUser = { id: profileDoc.id, ...profileData };
 
-      const cleanProfile = { ...(profileData || newAcc) };
-      delete (cleanProfile as any).password;
-      const freshUser = { id: newAcc.id, ...cleanProfile };
-
+      // Preserve system settings
       const savedTheme = localStorage.getItem('next_media_theme');
       const savedDesktop = localStorage.getItem('next_media_desktop');
       const savedNexto = localStorage.getItem('next_media_nexto');
       const savedKeyboard = localStorage.getItem('saved_keyboard_height');
-      const savedTextSize = localStorage.getItem('next_media_textsize');
 
+      // Wipe local storage clean
       localStorage.clear();
       sessionStorage.clear();
 
+      // Restore preserved keys
       localStorage.setItem('next_saved_accounts', JSON.stringify(updatedList));
       if (savedTheme) localStorage.setItem('next_media_theme', savedTheme);
       if (savedDesktop) localStorage.setItem('next_media_desktop', savedDesktop);
       if (savedNexto) localStorage.setItem('next_media_nexto', savedNexto);
       if (savedKeyboard) localStorage.setItem('saved_keyboard_height', savedKeyboard);
-      if (savedTextSize) localStorage.setItem('next_media_textsize', savedTextSize);
-
+      
       localStorage.setItem('next_media_user', JSON.stringify(freshUser));
       setCurrentUser(freshUser as any);
 
-      toast.success(`Account @${safeUsername} added and activated!`);
+      toast.success(`Account @${profileData.username} added and activated!`);
       setShowAddAccountModal(false);
       setAddAccountUsername('');
       setAddAccountPassword('');
 
       setTimeout(() => {
         window.location.href = '/';
-      }, 400);
+      }, 500);
     } catch (err: any) {
       console.error(err);
-      setAddAccountError(err?.message || 'Verification or sign-in failed.');
+      setAddAccountError(err.message || 'Verification or sign-in failed.');
     } finally {
       setAddAccountLoading(false);
     }
@@ -506,66 +480,28 @@ const Settings: React.FC = () => {
     
     try {
       if (editingField === 'password') {
-        if (editValue.length < 6) {
-          toast.error('Password must be at least 6 characters long.');
-          setIsSaving(false);
-          return;
-        }
         const user = auth.currentUser;
         if (!user) throw new Error("Not logged in");
         await updatePassword(user, editValue);
-        toast.success('Password updated successfully!');
+        alert('Password updated successfully!');
       } else {
-        let finalValue = editValue.trim();
-        if (!finalValue) {
-          toast.error('Value cannot be empty.');
-          setIsSaving(false);
-          return;
-        }
-        if (editingField === 'username') {
-          finalValue = finalValue.toLowerCase().replace(/[^a-z0-9_.]/g, '');
-          if (finalValue.length < 3) {
-            toast.error('Username must be at least 3 valid characters.');
-            setIsSaving(false);
-            return;
-          }
-          if (finalValue !== (profile?.username || currentUser.username)) {
-            const existingSnap = await getDocs(query(collection(db, 'profiles'), where('username', '==', finalValue)));
-            if (!existingSnap.empty && existingSnap.docs[0].id !== currentUser.id) {
-              toast.error('That username is already taken.');
-              setIsSaving(false);
-              return;
-            }
-          }
-        }
-
-        const updates = { [editingField]: finalValue };
+        const updates = { [editingField]: editValue };
         await updateDoc(doc(db, 'profiles', currentUser.id), updates);
-
+        
+        // Update local profile state
         setProfile((prev: any) => ({ ...prev, ...updates }));
-        const updatedData = { ...currentUser, ...updates } as any;
+        
+        // Update currentUser globally
+        const updatedData = { ...currentUser, ...updates };
         setCurrentUser(updatedData);
-        localStorage.setItem('next_media_user', JSON.stringify(updatedData));
-
+        
+        // Update IndexedDB to reflect globally
         import('@/lib/dexie').then(({ localDB }) => {
-          localDB.users.put({
-            id: updatedData.id,
-            name: updatedData.display_name || updatedData.name || '',
-            display_name: updatedData.display_name || updatedData.name || '',
-            username: updatedData.username || '',
-            avatar: updatedData.avatar_url || updatedData.avatar || '',
-            avatar_url: updatedData.avatar_url || updatedData.avatar || '',
-            email: updatedData.email || ''
-          }).catch(() => {});
+           localDB.users.put(updatedData);
         });
-        toast.success('Profile updated!');
       }
     } catch (error: any) {
-      if (error?.code === 'auth/requires-recent-login') {
-        toast.error('For security, please log out and log back in before changing your password.');
-      } else {
-        toast.error(error?.message || 'An error occurred while saving.');
-      }
+      alert(error.message || 'An error occurred');
     } finally {
       setIsSaving(false);
       setEditingField(null);
@@ -646,7 +582,7 @@ const Settings: React.FC = () => {
   return (
     <div className="max-w-[1200px] mx-auto bg-white dark:bg-black rounded-2xl shadow-sm flex flex-col md:flex-row h-[calc(100vh-80px)] overflow-hidden border border-gray-200 dark:border-gray-800 transition-colors">
       {/* Sidebar */}
-      <div className={`${mobileShowDetail ? 'hidden md:flex' : 'flex'} w-full md:w-80 border-r border-gray-100 dark:border-gray-800 bg-gray-50/50 dark:bg-black/50 flex-col min-h-0 flex-1 md:flex-initial`}>
+      <div className="w-80 border-r border-gray-100 dark:border-gray-800 bg-gray-50/50 dark:bg-black/50 flex flex-col">
         <div className="p-4 border-b border-gray-100 dark:border-gray-800 bg-white dark:bg-black">
           <h1 className="text-2xl font-black mb-4 text-gray-900 dark:text-white">Settings</h1>
           <div className="bg-[#f0f2f5] dark:bg-gray-900 rounded-xl flex items-center px-3 py-2 border border-transparent focus-within:border-blue-300 transition-all">
@@ -670,7 +606,6 @@ const Settings: React.FC = () => {
                 onClick={() => {
                   setActiveTab(tab.id);
                   setSubView(null);
-                  setMobileShowDetail(true);
                 }}
                 className={`flex items-center justify-between p-3 rounded-xl font-bold transition-all ${activeTab === tab.id ? 'bg-[#e7f3ff] dark:bg-gray-800 text-[#1A2933] dark:text-white shadow-sm' : 'text-gray-600 dark:text-gray-400 hover:bg-gray-200/50 dark:hover:bg-gray-900'}`}
               >
@@ -678,7 +613,7 @@ const Settings: React.FC = () => {
                   {tab.icon}
                   {tab.label}
                 </div>
-                <ChevronRight size={16} className={activeTab === tab.id ? 'opacity-100' : 'opacity-40 md:opacity-0'} />
+                {activeTab === tab.id && <ChevronRight size={16} />}
               </button>
             ))
           )}
@@ -686,17 +621,8 @@ const Settings: React.FC = () => {
       </div>
 
       {/* Main Content Area */}
-      <div className={`${!mobileShowDetail ? 'hidden md:block' : 'block'} flex-1 overflow-y-auto bg-white dark:bg-black relative scrollbar-hide min-h-0`}>
-        <div className="md:hidden sticky top-0 z-20 bg-white/95 dark:bg-black/95 backdrop-blur border-b border-gray-100 dark:border-gray-800 px-4 py-3 flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setMobileShowDetail(false)}
-            className="inline-flex items-center gap-1.5 text-sm font-bold text-[#1877F2] px-2 py-1 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-950/30"
-          >
-            <ArrowLeft size={16} /> Back to Settings
-          </button>
-        </div>
-        <div className="max-w-3xl mx-auto p-4 md:p-8 pb-24">
+      <div className="flex-1 overflow-y-auto bg-white dark:bg-black relative scrollbar-hide">
+        <div className="max-w-3xl mx-auto p-4 md:p-8 pb-20">
           
           {/* Display Settings */}
           {activeTab === 'display' && (
@@ -907,7 +833,7 @@ const Settings: React.FC = () => {
                           toast('Notifications Enabled!', { description: 'You will now receive alerts from Next.' });
                           if ('Notification' in window) setNotificationPermission(Notification.permission);
                         } else {
-                          toast.error('Notification permission was denied. Please enable it in your browser settings.');
+                          alert('Notification permission was denied. Please enable it in your browser settings.');
                         }
                       }}
                       className="px-8 py-3 bg-blue-600 text-white font-bold rounded-xl hover:bg-blue-700 transition-all shadow-lg shadow-blue-500/25"
@@ -928,37 +854,8 @@ const Settings: React.FC = () => {
               </Section>
 
               <Section title="Notification Preferences">
-                <Row
-                  title="Message Alerts"
-                  description="Receive notifications for new private messages"
-                  action={
-                    <Toggle
-                      checked={msgAlertsEnabled}
-                      onChange={() => {
-                        const next = !msgAlertsEnabled;
-                        setMsgAlertsEnabled(next);
-                        localStorage.setItem('next_media_notif_messages', String(next));
-                        toast.success(next ? 'Message alerts enabled' : 'Message alerts muted');
-                      }}
-                    />
-                  }
-                />
-                <Row
-                  title="Mentions"
-                  description="Get notified when someone mentions you in a post"
-                  action={
-                    <Toggle
-                      checked={mentionsEnabled}
-                      onChange={() => {
-                        const next = !mentionsEnabled;
-                        setMentionsEnabled(next);
-                        localStorage.setItem('next_media_notif_mentions', String(next));
-                        toast.success(next ? 'Mention alerts enabled' : 'Mention alerts muted');
-                      }}
-                    />
-                  }
-                  border={false}
-                />
+                <Row title="Message Alerts" description="Receive notifications for new private messages" action={<Toggle checked={true} onChange={() => {}} />} />
+                <Row title="Mentions" description="Get notified when someone mentions you in a post" action={<Toggle checked={true} onChange={() => {}} />} border={false} />
               </Section>
             </div>
           )}
@@ -985,14 +882,9 @@ const Settings: React.FC = () => {
                         ref={avatarInputRef} 
                         hidden 
                         accept="image/*" 
-                        onChange={async (e) => {
+                        onChange={(e) => {
                           const file = e.target.files?.[0];
-                          const inputEl = e.target;
                           if (file && currentUser) {
-                            // Ultra-strict AI Content Scanning for Profile Photo
-                            const isSafe = await scanFile(file, inputEl);
-                            if (!isSafe) return;
-
                             addUpload(file, 'profile', {
                               userId: currentUser.id,
                               payload: { avatar_url: '' },
@@ -1050,10 +942,7 @@ const Settings: React.FC = () => {
                           {!isActive ? (
                             <button
                               disabled={isSwitching}
-                              onClick={() => {
-                                setSwitchTargetAccount(acc);
-                                setSwitchPassword('');
-                              }}
+                              onClick={() => handleSwitchAccount(acc)}
                               className="px-3 py-1.5 bg-[#1877F2] text-white hover:bg-blue-600 disabled:opacity-50 font-bold text-xs rounded-lg transition-all"
                             >
                               Switch
@@ -1062,7 +951,14 @@ const Settings: React.FC = () => {
                             <span className="text-xs text-green-500 font-bold px-2 py-1 bg-green-500/10 rounded-lg">Active</span>
                           )}
                           <button
-                            onClick={() => setAccountToRemove(acc)}
+                            onClick={() => {
+                              if (confirm(`Remove @${acc.username} from saved accounts?`)) {
+                                const updated = savedAccounts.filter((a: any) => a.id !== acc.id);
+                                setSavedAccounts(updated);
+                                localStorage.setItem('next_saved_accounts', JSON.stringify(updated));
+                                toast.success('Account removed.');
+                              }
+                            }}
                             className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/20 rounded-lg transition-all"
                           >
                             <Trash2 size={16} />
@@ -1081,66 +977,6 @@ const Settings: React.FC = () => {
                   </button>
                 </div>
               </Section>
-
-              <ConfirmDialog
-                isOpen={!!accountToRemove}
-                title="Remove Saved Account"
-                message={accountToRemove ? `Remove @${accountToRemove.username} from your saved account switcher?` : ''}
-                confirmText="Remove"
-                onConfirm={() => {
-                  if (!accountToRemove) return;
-                  const updated = savedAccounts.filter((a: any) => a.id !== accountToRemove.id);
-                  setSavedAccounts(updated);
-                  localStorage.setItem('next_saved_accounts', JSON.stringify(updated));
-                  setAccountToRemove(null);
-                  toast.success('Account removed.');
-                }}
-                onCancel={() => setAccountToRemove(null)}
-              />
-
-              {switchTargetAccount && (
-                <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-[999] p-4 animate-in fade-in duration-200" onClick={() => !isSwitching && setSwitchTargetAccount(null)}>
-                  <div className="bg-white dark:bg-gray-900 rounded-3xl p-6 w-full max-w-sm shadow-2xl border border-gray-200 dark:border-gray-800" onClick={(e) => e.stopPropagation()}>
-                    <h3 className="text-lg font-black text-gray-900 dark:text-white mb-1">Switch Account</h3>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">
-                      Enter the password for <span className="font-bold text-gray-800 dark:text-gray-200">@{switchTargetAccount.username}</span> to continue.
-                    </p>
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        executeSwitchAccount(switchTargetAccount, switchPassword);
-                      }}
-                      className="flex flex-col gap-3"
-                    >
-                      <input
-                        type="password"
-                        value={switchPassword}
-                        onChange={(e) => setSwitchPassword(e.target.value)}
-                        placeholder="Password"
-                        autoFocus
-                        className="w-full p-3 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm outline-none focus:border-[#1877F2] dark:text-white font-bold"
-                      />
-                      <div className="flex gap-2 mt-2">
-                        <button
-                          type="button"
-                          disabled={isSwitching}
-                          onClick={() => setSwitchTargetAccount(null)}
-                          className="flex-1 py-2.5 bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 font-bold rounded-xl text-sm"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="submit"
-                          disabled={isSwitching}
-                          className="flex-1 py-2.5 bg-[#1877F2] text-white font-bold rounded-xl text-sm hover:bg-blue-600 disabled:opacity-50"
-                        >
-                          {isSwitching ? 'Switching...' : 'Switch'}
-                        </button>
-                      </div>
-                    </form>
-                  </div>
-                </div>
-              )}
             </div>
           )}
 

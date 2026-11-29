@@ -1,5 +1,5 @@
-import React, { useState, useCallback, useEffect, useRef } from 'react';
-import { UploadCloud, X, RefreshCw, Link as LinkIcon, Clapperboard, Image as ImageIcon, Film, Camera } from 'lucide-react';
+import React, { useState, useCallback, useEffect } from 'react';
+import { UploadCloud, X, RefreshCw, Link as LinkIcon, Clapperboard, Image } from 'lucide-react';
 import { useDropzone } from 'react-dropzone';
 import { db } from '../lib/firebase';
 import { collection, addDoc } from 'firebase/firestore';
@@ -8,19 +8,14 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useUpload } from '@/contexts/UploadContext';
 import { invalidatePostsCache } from '@/lib/redis';
-import { useContentFilter } from '@/hooks/useContentFilter';
-import { CameraCapture } from '@/components/CameraCapture';
-import { toast } from 'sonner';
 
 const CreatePost = () => {
   const { currentUser } = useAuth();
   const { addUpload } = useUpload();
-  const { isScanning, scanFile } = useContentFilter();
   const navigate = useNavigate();
   const location = useLocation();
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
-  const [isVideoFile, setIsVideoFile] = useState(false);
   const [caption, setCaption] = useState('');
   const [ytLink, setYtLink] = useState('');
   const [showYoutube, setShowYoutube] = useState(false);
@@ -31,11 +26,6 @@ const CreatePost = () => {
   const [customCategory, setCustomCategory] = useState('');
   const [thumbnailFile, setThumbnailFile] = useState<File | null>(null);
   const [thumbnailPreview, setThumbnailPreview] = useState<string | null>(null);
-  const [showCamera, setShowCamera] = useState(false);
-
-  const videoInputRef = useRef<HTMLInputElement>(null);
-  const imageInputRef = useRef<HTMLInputElement>(null);
-  const mediaInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const params = new URLSearchParams(location.search);
@@ -55,82 +45,36 @@ const CreatePost = () => {
     }
   }, [location.search]);
 
-  useEffect(() => {
-    return () => {
-      if (preview && preview.startsWith('blob:')) URL.revokeObjectURL(preview);
-    };
-  }, [preview]);
-
-  useEffect(() => {
-    return () => {
-      if (thumbnailPreview && thumbnailPreview.startsWith('blob:')) URL.revokeObjectURL(thumbnailPreview);
-    };
-  }, [thumbnailPreview]);
-
   const categories = ['Entertainment', 'Learning', 'AI', 'Technology', 'Music', 'Gaming', 'News', 'Lifestyle', 'Sports', 'Art'];
 
   const handleLinkChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setYtLink(e.target.value);
   };
 
-  const processFile = async (selectedFile: File) => {
-    if (!selectedFile) return;
-
-    const isVid = selectedFile.type.startsWith('video/') || /\.(mp4|mov|avi|mkv|webm|3gp|flv|wmv|m4v|ts|ogv)$/i.test(selectedFile.name);
-    const isImg = selectedFile.type.startsWith('image/') || /\.(jpg|jpeg|png|gif|webp|heic|bmp|svg)$/i.test(selectedFile.name);
-
-    if (!isVid && !isImg) {
-      toast.error('Please select a valid image or video file (MP4, MOV, WebM, MKV, JPG, PNG, etc.).');
-      return;
-    }
-
-    // High limit for videos (250MB) and images (30MB)
-    if (isVid && selectedFile.size > 250 * 1024 * 1024) {
-      toast.error('Video file is too large. Please select a video under 250MB.');
-      return;
-    }
-    if (isImg && selectedFile.size > 30 * 1024 * 1024) {
-      toast.error('Image file is too large. Please select an image under 30MB.');
-      return;
-    }
-
-    // Ultra-strict AI Content Scanning
-    const isSafe = await scanFile(selectedFile);
-    if (!isSafe) {
-      handleRemoveFile();
-      return;
-    }
-
-    setFile(selectedFile);
-    setIsVideoFile(isVid);
-    const previewUrl = URL.createObjectURL(selectedFile);
-    setPreview(previewUrl);
-  };
-
-  const onDrop = useCallback((acceptedFiles: File[], fileRejections: any[]) => {
+  const onDrop = useCallback((acceptedFiles: File[]) => {
     if (acceptedFiles && acceptedFiles.length > 0) {
-      processFile(acceptedFiles[0]);
-    } else if (fileRejections && fileRejections.length > 0) {
-      const rejectedFile = fileRejections[0]?.file;
-      if (rejectedFile) {
-        processFile(rejectedFile);
+      const selectedFile = acceptedFiles[0];
+      
+      if (!selectedFile.type.startsWith('image/') && !selectedFile.type.startsWith('video/')) {
+        alert('Please select an image or video file.');
+        return;
       }
+      
+      // Limit file size to 10MB
+      if (selectedFile.size > 10 * 1024 * 1024) {
+        alert('File is too large. Please select a file under 10MB.');
+        return;
+      }
+
+      setFile(selectedFile);
+      const previewUrl = URL.createObjectURL(selectedFile);
+      setPreview(previewUrl);
     }
   }, []);
 
-  const handleDirectFileInput = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const f = e.target.files?.[0];
-    if (f) {
-      processFile(f);
-    }
-    e.target.value = '';
-  };
-
-  const handleThumbnailDrop = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleThumbnailDrop = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      const isSafe = await scanFile(file, e.target);
-      if (!isSafe) return;
       setThumbnailFile(file);
       setThumbnailPreview(URL.createObjectURL(file));
     }
@@ -153,25 +97,13 @@ const CreatePost = () => {
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
     multiple: false,
-    accept: {
-      'image/*': ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.heic', '.bmp', '.svg'],
-      'video/*': ['.mp4', '.mov', '.avi', '.mkv', '.webm', '.3gp', '.flv', '.wmv', '.m4v', '.ts', '.ogv'],
-    },
   });
 
   const handleRemoveFile = () => {
-    const oldPreview = preview;
-    const oldThumb = thumbnailPreview;
     setFile(null);
-    setIsVideoFile(false);
     setPreview(null);
-    setThumbnailFile(null);
-    setThumbnailPreview(null);
-    if (oldPreview && oldPreview.startsWith('blob:')) {
-      URL.revokeObjectURL(oldPreview);
-    }
-    if (oldThumb && oldThumb.startsWith('blob:')) {
-      URL.revokeObjectURL(oldThumb);
+    if (preview) {
+      URL.revokeObjectURL(preview);
     }
   };
 
@@ -222,17 +154,12 @@ const CreatePost = () => {
       }
     }
 
-    const isVid = file ? (isVideoFile || file.type.startsWith('video/') || /\.(mp4|mov|avi|mkv|webm|3gp|flv|wmv|m4v|ts|ogv)$/i.test(file.name)) : false;
-    const mediaType = file ? (isVid ? 'video' : 'image') : (validEmbedUrl ? 'video' : 'text');
+    const mediaType = file ? (file.type.startsWith('video/') ? 'video' : 'image') : (validEmbedUrl ? 'video' : 'text');
     const mediaUrl = validEmbedUrl || ''; // If file, it will be handled by UploadContext
     const category = showCategoryInput ? customCategory : postCategory;
 
     const postData: any = {
       user_id: currentUser.id,
-      author_name: currentUser.display_name || currentUser.username || 'User',
-      author_username: currentUser.username || 'user',
-      author_avatar: currentUser.avatar_url || '',
-      author_verified: Boolean(currentUser.is_verified),
       content: caption,
       media_url: mediaUrl,
       media_type: mediaType,
@@ -247,11 +174,6 @@ const CreatePost = () => {
     if (file) {
       addUpload(file, 'post', {
         userId: currentUser.id,
-        authorName: postData.author_name,
-        authorUsername: postData.author_username,
-        authorAvatar: postData.author_avatar,
-        authorVerified: postData.author_verified,
-        mediaType: mediaType,
         payload: postData,
         onSuccess: () => navigate('/')
       });
@@ -259,10 +181,9 @@ const CreatePost = () => {
       try {
         await dualWritePost({ ...postData, created_at: new Date().toISOString() });
         await invalidatePostsCache();
-        toast.success('Post published!');
         navigate('/');
       } catch (error: any) {
-        toast.error(error.message || 'Failed to create post');
+        alert(error.message || 'Failed to create post');
       }
     }
     
@@ -279,64 +200,27 @@ const CreatePost = () => {
         <div className="space-y-6">
           {!preview && !validEmbedUrl ? (
             <div className="flex flex-col gap-6">
-              {/* Native file inputs for 100% reliable direct picking */}
-              <input type="file" ref={mediaInputRef} hidden onChange={handleDirectFileInput} accept="image/*,video/*" />
-              <input type="file" ref={videoInputRef} hidden onChange={handleDirectFileInput} accept="video/*" />
-              <input type="file" ref={imageInputRef} hidden onChange={handleDirectFileInput} accept="image/*" />
-
               <div
                 {...getRootProps()}
-                className={`group relative flex flex-col items-center justify-center w-full min-h-[300px] border-2 border-dashed rounded-3xl cursor-pointer transition-all duration-500 overflow-hidden p-6
-                  ${isDragActive ? 'border-[#1877F2] bg-[#1877F2]/5 scale-102' : 'border-gray-300 dark:border-gray-700 hover:border-[#1877F2] dark:hover:border-[#1877F2] hover:bg-gray-50 dark:hover:bg-gray-800'}`}
+                className={`group relative flex flex-col items-center justify-center w-full min-h-[300px] border-2 border-dashed rounded-3xl cursor-pointer transition-all duration-500 overflow-hidden
+                  ${isDragActive ? 'border-[#1877F2] bg-[#1877F2]/5 scale-105' : 'border-gray-300 dark:border-gray-700 hover:border-[#1877F2] dark:hover:border-[#1877F2] hover:bg-gray-50 dark:hover:bg-gray-800'}`}
               >
-                <div className="absolute inset-0 bg-gradient-to-b from-transparent to-gray-50/50 dark:to-gray-900/50 opacity-0 group-hover:opacity-100 transition-opacity duration-500 pointer-events-none" />
+                <div className="absolute inset-0 bg-gradient-to-b from-transparent to-gray-50/50 dark:to-gray-900/50 opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
                 <input {...getInputProps()} />
-                <div className="text-center z-10 flex flex-col items-center">
-                  <div className={`p-4 rounded-full mb-4 transition-all duration-500 shadow-sm
-                    ${isDragActive ? 'bg-[#1877F2] text-white scale-110 shadow-[#1877F2]/30' : 'bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 group-hover:bg-[#1877F2] group-hover:text-white group-hover:scale-110'}`}>
-                    <UploadCloud className="h-9 w-9" strokeWidth={1.5} />
+                <div className="text-center z-10 flex flex-col items-center p-8">
+                  <div className={`p-5 rounded-full mb-6 transition-all duration-500 shadow-sm
+                    ${isDragActive ? 'bg-[#1877F2] text-white scale-110 shadow-[#1877F2]/30' : 'bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 group-hover:bg-[#1877F2] group-hover:text-white group-hover:scale-110 group-hover:shadow-[0_0_20px_rgba(24,119,242,0.3)]'}`}>
+                    <UploadCloud className="h-10 w-10" strokeWidth={1.5} />
                   </div>
-                  <h3 className="text-xl md:text-2xl font-bold text-gray-900 dark:text-white mb-2">
-                    {isDragActive ? 'Drop your video or photo here' : 'Drag & drop video or photo'}
+                  <h3 className="text-2xl font-bold text-gray-900 dark:text-white mb-2">
+                    {isDragActive ? 'Drop your file here' : 'Drag and drop video or photo'}
                   </h3>
-                  <p className="text-xs md:text-sm text-gray-500 dark:text-gray-400 mb-6 max-w-[340px]">
-                    Upload videos (MP4, MOV, WebM, MKV) up to 250MB or photos (JPG, PNG) up to 30MB.
+                  <p className="text-sm text-gray-500 dark:text-gray-400 mb-6 max-w-[280px]">
+                    Your videos will be private until you publish them. Supports MP4, WebM, JPG, PNG & more.
                   </p>
-                  
-                  <div className="flex items-center gap-3 flex-wrap justify-center" onClick={(e) => e.stopPropagation()}>
-                    <button 
-                      type="button" 
-                      onClick={() => videoInputRef.current?.click()}
-                      className="bg-purple-600 hover:bg-purple-700 text-white px-5 py-2.5 rounded-full font-bold text-xs md:text-sm shadow-md flex items-center gap-2 transition-all hover:scale-105 active:scale-95"
-                    >
-                      <Film size={16} />
-                      <span>Upload Video</span>
-                    </button>
-                    <button 
-                      type="button" 
-                      onClick={() => imageInputRef.current?.click()}
-                      className="bg-[#1877F2] hover:bg-[#166fe5] text-white px-5 py-2.5 rounded-full font-bold text-xs md:text-sm shadow-md flex items-center gap-2 transition-all hover:scale-105 active:scale-95"
-                    >
-                      <ImageIcon size={16} />
-                      <span>Upload Photo</span>
-                    </button>
-                    <button 
-                      type="button" 
-                      onClick={() => setShowCamera(true)}
-                      className="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-full font-bold text-xs md:text-sm shadow-md flex items-center gap-2 transition-all hover:scale-105 active:scale-95"
-                    >
-                      <Camera size={16} />
-                      <span>Camera Filters</span>
-                    </button>
-                    <button 
-                      type="button" 
-                      onClick={() => mediaInputRef.current?.click()}
-                      className="bg-gray-200 dark:bg-gray-700 hover:bg-gray-300 dark:hover:bg-gray-600 text-gray-800 dark:text-gray-200 px-5 py-2.5 rounded-full font-bold text-xs md:text-sm shadow-sm flex items-center gap-2 transition-all hover:scale-105 active:scale-95"
-                    >
-                      <UploadCloud size={16} />
-                      <span>Browse Files</span>
-                    </button>
-                  </div>
+                  <button type="button" className="bg-[#1877F2] text-white px-8 py-2.5 rounded-full font-bold shadow-md shadow-[#1877F2]/20 hover:bg-[#166fe5] hover:scale-105 transition-all">
+                    Select Files
+                  </button>
                 </div>
               </div>
 
@@ -361,43 +245,27 @@ const CreatePost = () => {
             </div>
           ) : preview ? (
             <div className="flex flex-col gap-6 animate-in slide-in-from-bottom-4 duration-500">
-              <div className="relative w-full rounded-2xl overflow-hidden bg-black shadow-lg border border-gray-200 dark:border-gray-800 group flex items-center justify-center min-h-[220px]">
-                {isVideoFile ? (
-                  <video 
-                    src={preview} 
-                    controls 
-                    playsInline 
-                    className="w-full h-auto max-h-[50vh] object-contain transition-transform duration-500 group-hover:scale-[1.01]" 
-                  />
+              <div className="relative w-full rounded-2xl overflow-hidden bg-black shadow-lg border border-gray-200 dark:border-gray-800 group">
+                {file?.type.startsWith('image/') ? (
+                  <img src={preview} alt="Preview" className="w-full h-auto max-h-[40vh] object-contain transition-transform duration-500 group-hover:scale-[1.01]" />
                 ) : (
-                  <img 
-                    src={preview} 
-                    alt="Preview" 
-                    className="w-full h-auto max-h-[50vh] object-contain transition-transform duration-500 group-hover:scale-[1.01]" 
-                  />
+                  <video src={preview} controls className="w-full h-auto max-h-[40vh] object-contain transition-transform duration-500 group-hover:scale-[1.01]" />
                 )}
                 <button type="button"
                   onClick={handleRemoveFile}
-                  className="absolute top-4 right-4 p-2 bg-black/60 backdrop-blur-md rounded-full text-white hover:bg-red-500 hover:scale-110 transition-all shadow-lg z-20"
-                  title="Remove media"
+                  className="absolute top-4 right-4 p-2 bg-black/60 backdrop-blur-md rounded-full text-white hover:bg-red-500 hover:scale-110 transition-all shadow-lg"
                 >
                   <X size={18} />
                 </button>
-                {isVideoFile && (
-                  <div className="absolute top-4 left-4 px-3 py-1 bg-black/60 backdrop-blur-md rounded-full text-white text-xs font-bold flex items-center gap-1.5 z-20">
-                    <Film size={14} className="text-purple-400" />
-                    <span>Video {file ? `(${(file.size / (1024 * 1024)).toFixed(1)} MB)` : ''}</span>
-                  </div>
-                )}
               </div>
 
               {/* Video Specific Tools */}
-              {isVideoFile && (
+              {file?.type.startsWith('video/') && (
                  <div className="flex flex-col gap-4 p-5 rounded-2xl bg-gray-50 dark:bg-gray-800/50 border border-gray-100 dark:border-gray-800">
                    <div className="flex items-center justify-between">
                      <div className="flex items-center gap-3">
                        <div className="p-2 bg-purple-500/10 text-purple-500 rounded-lg">
-                         <ImageIcon size={20} />
+                         <Image size={20} />
                        </div>
                        <div>
                          <h4 className="font-bold text-gray-900 dark:text-white text-sm">Custom Thumbnail</h4>
@@ -448,7 +316,7 @@ const CreatePost = () => {
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-3">
                     <div className="p-2 bg-purple-500/10 text-purple-500 rounded-lg">
-                      <ImageIcon size={20} />
+                      <Image size={20} />
                     </div>
                     <div>
                       <h4 className="font-bold text-gray-900 dark:text-white text-sm">Custom Thumbnail</h4>
@@ -477,7 +345,7 @@ const CreatePost = () => {
           )}
 
           {/* Details Section */}
-          <div className="space-y-5 transition-all duration-500 opacity-100">
+          <div className={`space-y-5 transition-all duration-500 ${!preview && !validEmbedUrl ? 'opacity-50 pointer-events-none blur-[1px]' : 'opacity-100'}`}>
             <div className="flex items-start gap-4 flex-col sm:flex-row">
               <div className="flex-1 space-y-4 w-full">
                 <div className="relative">
@@ -539,7 +407,7 @@ const CreatePost = () => {
             </button>
             <button type="button"
               onClick={handleSubmit}
-              disabled={isUploading || (!caption.trim() && !file && !validEmbedUrl)}
+              disabled={isUploading || (!file && !validEmbedUrl)}
               className="relative px-8 py-3 bg-[#1877F2] text-white rounded-full font-bold shadow-md shadow-[#1877F2]/20 hover:bg-[#166fe5] hover:shadow-lg disabled:opacity-50 disabled:cursor-not-allowed transition-all transform active:scale-95 disabled:active:scale-100 overflow-hidden group"
             >
               <div className="absolute inset-0 w-full h-full bg-white/20 translate-x-[-100%] group-hover:translate-x-[100%] transition-transform duration-700"></div>
@@ -555,26 +423,6 @@ const CreatePost = () => {
           </div>
         </div>
       </div>
-
-      {showCamera && (
-        <CameraCapture
-          onCapture={async (mediaDataUrl, type) => {
-            setShowCamera(false);
-            try {
-              const res = await fetch(mediaDataUrl);
-              const blob = await res.blob();
-              const ext = type === 'video' ? 'webm' : 'jpg';
-              const capturedFile = new File([blob], `camera_capture_${Date.now()}.${ext}`, {
-                type: type === 'video' ? 'video/webm' : 'image/jpeg',
-              });
-              await processFile(capturedFile);
-            } catch (err) {
-              console.error('Failed to convert captured photo to file:', err);
-            }
-          }}
-          onCancel={() => setShowCamera(false)}
-        />
-      )}
     </div>
   );
 };

@@ -103,47 +103,32 @@ const Login: React.FC = () => {
     }
 
     try {
-      const trimmedInput = username.trim();
-      const isEmail = trimmedInput.includes('@');
+      const isEmail = username.includes('@');
       
       if (isEmail) {
-        const userCredential = await signInWithEmailAndPassword(auth, trimmedInput, password);
+        // Direct email login bypasses initial Firestore lookup
+        const userCredential = await signInWithEmailAndPassword(auth, username, password);
         try {
           const profileDoc = await getDoc(doc(db, 'profiles', userCredential.user.uid));
           if (profileDoc.exists()) {
-             const pData = profileDoc.data();
-             setCurrentUser({ id: profileDoc.id, ...pData } as any);
-             try {
-               const saved = localStorage.getItem('next_saved_accounts');
-               let accounts = saved ? JSON.parse(saved) : [];
-               if (!Array.isArray(accounts)) accounts = [];
-               const newAcc = {
-                 id: profileDoc.id,
-                 username: pData.username,
-                 display_name: pData.display_name,
-                 email: pData.email || trimmedInput,
-                 avatar_url: pData.avatar_url || ''
-               };
-               const idx = accounts.findIndex((a: any) => a.id === newAcc.id);
-               if (idx > -1) accounts[idx] = { ...accounts[idx], ...newAcc };
-               else accounts.push(newAcc);
-               localStorage.setItem('next_saved_accounts', JSON.stringify(accounts));
-             } catch {}
+             setCurrentUser({ id: profileDoc.id, ...profileDoc.data() } as any);
           } else {
+             // Fallback if profile doesn't exist but auth succeeded
              setCurrentUser({ 
                id: userCredential.user.uid, 
-               username: trimmedInput.split('@')[0], 
-               email: trimmedInput, 
-               display_name: trimmedInput.split('@')[0] 
+               username: username.split('@')[0], 
+               email: username, 
+               display_name: username.split('@')[0] 
              } as any);
           }
         } catch (dbError) {
           console.warn("Firestore error during login (quota exceeded?):", dbError);
+          // Fallback to memory state if DB is unreachable
           setCurrentUser({ 
             id: userCredential.user.uid, 
-            username: trimmedInput.split('@')[0], 
-            email: trimmedInput, 
-            display_name: trimmedInput.split('@')[0] 
+            username: username.split('@')[0], 
+            email: username, 
+            display_name: username.split('@')[0] 
           } as any);
           toast.success("Logged in, but some data might be delayed (database busy).");
         }
@@ -153,35 +138,34 @@ const Login: React.FC = () => {
         return;
       }
 
-      // Username lookup in Firestore (or fallback to @nextmedia.app email)
-      let profileDoc: any = null;
-      let profileData: any = null;
+      // If username provided, we must lookup in Firestore
+      let querySnapshot;
       try {
-        const q = query(collection(db, 'profiles'), where('username', '==', trimmedInput.toLowerCase()));
-        const querySnapshot = await getDocs(q);
-        if (!querySnapshot.empty) {
-          profileDoc = querySnapshot.docs[0];
-          profileData = profileDoc.data();
-        }
+        const q = query(collection(db, 'profiles'), where('username', '==', username.toLowerCase()));
+        querySnapshot = await getDocs(q);
       } catch (dbError) {
-        console.warn("Firestore username lookup failed, trying email fallback:", dbError);
+        console.error("Firestore lookup failed:", dbError);
+        setError('Database is too busy (quota limit). Please log in using your Email address instead.');
+        setLoading(false);
+        return;
       }
-
-      const targetEmail = profileData?.email || `${trimmedInput.toLowerCase()}@nextmedia.app`;
-      const userCred = await signInWithEmailAndPassword(auth, targetEmail, password);
-
-      if (!profileDoc) {
-        try {
-          const fallbackDoc = await getDoc(doc(db, 'profiles', userCred.user.uid));
-          if (fallbackDoc.exists()) {
-            profileDoc = fallbackDoc;
-            profileData = fallbackDoc.data();
-          }
-        } catch {}
+       
+      if (querySnapshot.empty) {
+        setError('User not found');
+        setLoading(false);
+        return;
       }
-
-      if (profileDoc && profileData) {
-        setCurrentUser({ id: profileDoc.id, ...profileData } as any);
+       
+      const profileDoc = querySnapshot.docs[0];
+      const profileData = profileDoc.data();
+       
+      if (profileData.password === password || profileData.email) {
+        if (profileData.email) {
+           await signInWithEmailAndPassword(auth, profileData.email, password);
+        } else {
+           setCurrentUser({ id: profileDoc.id, ...profileData } as any);
+        }
+        
         try {
           const saved = localStorage.getItem('next_saved_accounts');
           let accounts = saved ? JSON.parse(saved) : [];
@@ -190,7 +174,8 @@ const Login: React.FC = () => {
             id: profileDoc.id,
             username: profileData.username,
             display_name: profileData.display_name,
-            email: targetEmail,
+            email: profileData.email || `${profileData.username}@nextmedia.app`,
+            password: password,
             avatar_url: profileData.avatar_url || ''
           };
           const idx = accounts.findIndex((a: any) => a.id === newAcc.id);
@@ -203,18 +188,14 @@ const Login: React.FC = () => {
         } catch (e) {
           console.error('Failed to save account to switcher:', e);
         }
+        
+        navigate(returnUrl);
+      } else {
+        setError('Invalid password');
       }
-
-      navigate(returnUrl);
     } catch (err: any) {
        console.error(err);
-       if (err?.code === 'auth/too-many-requests') {
-         setError('Too many failed attempts. Please try again later.');
-       } else if (err?.code === 'auth/network-request-failed') {
-         setError('Network error. Please check your internet connection.');
-       } else {
-         setError('Invalid username/email or password.');
-       }
+       setError('Authentication failed. Are you sure you entered the correct password?');
     }
     
     setLoading(false);
@@ -295,17 +276,6 @@ const Login: React.FC = () => {
             )}
             {isGoogleLoading ? 'Connecting...' : 'Continue with Google'}
           </button>
-
-          <div className="pt-2">
-            <button
-              type="button"
-              onClick={() => navigate('/')}
-              className="w-full text-center text-sm font-bold text-gray-400 hover:text-white py-2 transition-colors flex items-center justify-center gap-1.5"
-            >
-              <span>Explore Next as Guest</span>
-              <span className="text-[#1877F2]">→</span>
-            </button>
-          </div>
         </form>
       </div>
     </div>

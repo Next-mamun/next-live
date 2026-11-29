@@ -21,8 +21,6 @@ import { useUpload } from '@/contexts/UploadContext';
 import { useGlobalStore } from '@/store/useGlobalStore';
 import { localDB } from '@/lib/dexie';
 import { formatReelDoc, populateReelsWithProfiles } from './Reels';
-import { useContentFilter } from '@/hooks/useContentFilter';
-import { toast } from 'sonner';
 
 let globalFeedSeed = Math.random();
 
@@ -33,8 +31,6 @@ const Feed: React.FC = () => {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { addUpload, uploads } = useUpload();
-  const { isScanning: isModerating, scanFile } = useContentFilter();
-  const openAuthModal = useGlobalStore((state) => state.openAuthModal);
   const [newPostContent, setNewPostContent] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | string | null>(null);
   const [selectedThumbnail, setSelectedThumbnail] = useState<File | null>(null);
@@ -52,18 +48,6 @@ const Feed: React.FC = () => {
   useEffect(() => {
     setSearchQuery('');
   }, [selectedCategory, contentTypeFilter]);
-
-  useEffect(() => {
-    return () => {
-      if (previewUrl && previewUrl.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
-    };
-  }, [previewUrl]);
-
-  useEffect(() => {
-    return () => {
-      if (thumbnailPreview && thumbnailPreview.startsWith('blob:')) URL.revokeObjectURL(thumbnailPreview);
-    };
-  }, [thumbnailPreview]);
   const [postCategory, setPostCategory] = useState('Entertainment');
   const [showCategoryInput, setShowCategoryInput] = useState(false);
   const [customCategory, setCustomCategory] = useState('');
@@ -83,21 +67,10 @@ const Feed: React.FC = () => {
   const { feedPosts, fetchHomeFeed, postsLoading, postsError, hasMorePosts, addPostOptimistic } = useGlobalStore();
 
   useEffect(() => {
-    // Generate fresh session seed and fetch dynamic feed on entry
-    setFeedRandomSeed(Math.random());
-    
-    // Shuffle on new session to ensure dynamic feeling without burning extra reads if TTL is active
-    const isNewSession = !sessionStorage.getItem('session_feed_shuffled');
-    if (isNewSession) {
-      sessionStorage.setItem('session_feed_shuffled', 'true');
-      useGlobalStore.setState(s => ({
-        feedPosts: [...s.feedPosts].sort(() => Math.random() - 0.5)
-      }));
-      // On brand new session, force refresh to get latest data from FB
-      fetchHomeFeed(false, true);
-    } else {
-      fetchHomeFeed(false);
-    }
+    // Only fetch if feed is empty or filters have changed significantly
+    // To handle filters globally we might need them in the store, 
+    // but for now fetch with limit 10 from the store.
+    fetchHomeFeed(false);
   }, [fetchHomeFeed]);
 
   const handleLoadMore = () => {
@@ -107,7 +80,6 @@ const Feed: React.FC = () => {
   };
 
   const handleRefreshFeed = () => {
-    setFeedRandomSeed(Math.random());
     fetchHomeFeed(false, true); // Force refresh
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -115,8 +87,6 @@ const Feed: React.FC = () => {
   // Fetch Reels
   const { data: reels = [] } = useQuery({
     queryKey: ['reels_ribbon', showAllReels],
-    staleTime: 5 * 60 * 1000, // 5 minutes TTL
-    gcTime: 10 * 60 * 1000,
     queryFn: async () => {
       let localRibbonFallback: any[] = [];
       try {
@@ -160,13 +130,49 @@ const Feed: React.FC = () => {
           uniqueDocs = localRibbonFallback;
         }
 
+        // Fallback reels if needed
+        const fallbackReels = [
+          formatReelDoc({
+            id: 'fb_reel_1',
+            caption: 'Amazing Sunset #reels #nature',
+            media_url: 'https://assets.mixkit.co/videos/preview/mixkit-sunset-clearing-in-the-mountains-40170-large.mp4',
+            media_type: 'video',
+            source_type: 'local',
+            created_at: new Date().toISOString(),
+            likes: [],
+            comments: [],
+            author_name: 'Nature Lover',
+            author_username: 'nature',
+            author_avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=100&h=100&q=80'
+          }),
+          formatReelDoc({
+            id: 'fb_reel_2',
+            caption: 'Beautiful Forest River Flowing #peace',
+            media_url: 'https://assets.mixkit.co/videos/preview/mixkit-river-flowing-in-the-forest-40225-large.mp4',
+            media_type: 'video',
+            source_type: 'local',
+            created_at: new Date().toISOString(),
+            likes: [],
+            comments: [],
+            author_name: 'Wanderlust',
+            author_username: 'traveler',
+            author_avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=100&h=100&q=80'
+          })
+        ];
+
+        if (uniqueDocs.length < 5) {
+          const needed = 5 - uniqueDocs.length;
+          uniqueDocs = [...uniqueDocs, ...fallbackReels.slice(0, needed)];
+        }
+        
         uniqueDocs = await populateReelsWithProfiles(uniqueDocs);
-        return uniqueDocs.slice(0, 10);
+        return uniqueDocs.slice(0, 8);
       } catch (err) {
         console.warn('Reels ribbon query error (Quota/Network):', err);
         return localRibbonFallback.length > 0 ? localRibbonFallback : [];
       }
     },
+    staleTime: 1000 * 60 * 5,
   });
 
   const getPopulatedReel = async (d: any) => {
@@ -238,7 +244,7 @@ const Feed: React.FC = () => {
     enabled: !!sharedPostId,
   });
 
-  const [feedRandomSeed, setFeedRandomSeed] = useState(() => Math.random());
+  const [feedRandomSeed] = useState(() => globalFeedSeed);
 
   const posts = useMemo(() => {
     let flatPosts = [...feedPosts];
@@ -248,52 +254,18 @@ const Feed: React.FC = () => {
     }
 
     if (flatPosts.length > 0) {
-      // Partition by content type
-      const textPosts: any[] = [];
-      const imagePosts: any[] = [];
-      const videoPosts: any[] = [];
-      
-      flatPosts.forEach(p => {
-        const isVid = p.media_type === 'video' || (p.media_url && (p.media_url.includes('.mp4') || p.media_url.includes('youtube') || p.media_url.includes('youtu.be') || p.media_url.includes('facebook') || p.media_url.includes('/embed/')));
-        if (isVid) {
-          videoPosts.push(p);
-        } else if (p.media_type === 'image' || p.media_url) {
-          imagePosts.push(p);
-        } else {
-          textPosts.push(p);
-        }
-      });
-
-      // Seeded shuffle helper
-      const shuffleBucket = (arr: any[], offset: number) => {
-        const copy = [...arr];
-        for (let i = copy.length - 1; i > 0; i--) {
-          const pseudoRand = Math.abs(Math.sin(feedRandomSeed * 9999 + offset + i * 37) * 10000);
-          const j = Math.floor((pseudoRand - Math.floor(pseudoRand)) * (i + 1));
-          [copy[i], copy[j]] = [copy[j], copy[i]];
-        }
-        return copy;
+      const seededRandom = (seed: number) => {
+        let x = Math.sin(seed++) * 10000;
+        return x - Math.floor(x);
       };
-
-      const sText = shuffleBucket(textPosts, 11);
-      const sImages = shuffleBucket(imagePosts, 22);
-      const sVideos = shuffleBucket(videoPosts, 33);
-
-      // Interleave buckets to ensure a completely blended, mixed feed
-      const mixed: any[] = [];
-      const buckets = [sImages, sText, sVideos].filter(b => b.length > 0);
       
-      let step = 0;
-      while (buckets.some(b => b.length > 0)) {
-        const activeBuckets = buckets.filter(b => b.length > 0);
-        if (activeBuckets.length === 0) break;
-        const bucket = activeBuckets[step % activeBuckets.length];
-        const item = bucket.shift();
-        if (item) mixed.push(item);
-        step++;
+      let currentSeed = feedRandomSeed;
+      // Shuffle the entire list of currently loaded posts
+      for (let i = flatPosts.length - 1; i > 0; i--) {
+        const j = Math.floor(seededRandom(currentSeed) * (i + 1));
+        currentSeed += 1;
+        [flatPosts[i], flatPosts[j]] = [flatPosts[j], flatPosts[i]];
       }
-
-      flatPosts = mixed;
     }
     
     if (sharedPost) {
@@ -335,7 +307,7 @@ const Feed: React.FC = () => {
   };
 
   const filteredPosts = useMemo(() => {
-    return posts.filter(p => {
+    const list = posts.filter(p => {
       const contentStr = p.content || '';
       const nameStr = p.profiles?.display_name || '';
       const matchSearch = contentStr.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -354,16 +326,31 @@ const Feed: React.FC = () => {
 
       return matchSearch && matchCat && matchType;
     });
+
+    // Custom Feed Algorithm:
+    // Prioritize manual uploads (Image, Text, direct native video) on top, and YouTube/external links below
+    return [...list].sort((a, b) => {
+      const isYoutubeA = Boolean(
+        (a.media_url && (a.media_url.includes('/embed/') || a.media_url.includes('youtube.com') || a.media_url.includes('youtu.be') || a.source_type === 'youtube')) ||
+        (a.content && a.content.match(/https?:\/\/(?:www\.|m\.|web\.)?(?:youtube\.com|youtu\.be|facebook\.com|fb\.watch)\/[^\s]+/i))
+      );
+      const isYoutubeB = Boolean(
+        (b.media_url && (b.media_url.includes('/embed/') || b.media_url.includes('youtube.com') || b.media_url.includes('youtu.be') || b.source_type === 'youtube')) ||
+        (b.content && b.content.match(/https?:\/\/(?:www\.|m\.|web\.)?(?:youtube\.com|youtu\.be|facebook\.com|fb\.watch)\/[^\s]+/i))
+      );
+
+      if (!isYoutubeA && isYoutubeB) return -1;
+      if (isYoutubeA && !isYoutubeB) return 1;
+
+      const timeA = typeof a.created_at === 'string' ? new Date(a.created_at).getTime() : (a.created_at?.toMillis ? a.created_at.toMillis() : 0);
+      const timeB = typeof b.created_at === 'string' ? new Date(b.created_at).getTime() : (b.created_at?.toMillis ? b.created_at.toMillis() : 0);
+      return timeB - timeA;
+    });
   }, [posts, searchQuery, selectedCategory, contentTypeFilter]);
 
   const loadMoreRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    // If hasMorePosts is false because we don't paginate the randomized pool, 
-    // we don't need to observe for load more unless we want to trigger a refresh.
-    // For now we just skip the observer if no more posts are available.
-    if (!hasMorePosts) return;
-
     const observer = new IntersectionObserver((entries) => {
       if (entries[0].isIntersecting && hasMorePosts && !postsLoading) {
         handleLoadMore();
@@ -381,43 +368,23 @@ const Feed: React.FC = () => {
     };
   }, [hasMorePosts, postsLoading]);
 
-  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    const inputEl = e.target;
     if (file) {
-      const isVid = file.type.startsWith('video/') || /\.(mp4|mov|avi|mkv|webm|3gp|flv|wmv|m4v)$/i.test(file.name);
-      const isImg = file.type.startsWith('image/') || /\.(jpg|jpeg|png|gif|webp|heic|bmp|svg)$/i.test(file.name);
-      if (!isVid && !isImg) {
-        toast.error('Please select a valid image or video file.');
+      if (!file.type.startsWith('image/') && !file.type.startsWith('video/')) {
+        alert('Please select a valid image or video file.');
         return;
       }
-
-      // Ultra-strict AI Content Scanning
-      const isSafe = await scanFile(file, inputEl);
-      if (!isSafe) {
-        setSelectedFile(null);
-        setPreviewUrl(null);
-        return;
-      }
-
-      const type = isVid ? 'video' : 'image';
+      const type = file.type.startsWith('video') ? 'video' : 'image';
       setSelectedFile(file);
       setPreviewUrl(URL.createObjectURL(file));
       setFileType(type);
     }
   };
 
-  const handleThumbnailSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleThumbnailSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    const inputEl = e.target;
     if (file) {
-      const isSafe = await scanFile(file, inputEl);
-      if (!isSafe) {
-        setSelectedThumbnail(null);
-        setThumbnailPreview(null);
-        return;
-      }
-
       setSelectedThumbnail(file);
       setThumbnailPreview(URL.createObjectURL(file));
     }
@@ -498,10 +465,6 @@ const Feed: React.FC = () => {
 
       const metadataObj: any = {
         userId: currentUser!.id,
-        authorName: currentUser?.display_name || currentUser?.username || 'User',
-        authorUsername: currentUser?.username || 'user',
-        authorAvatar: currentUser?.avatar_url || '',
-        authorVerified: Boolean(currentUser?.is_verified),
         content: newPostContent,
         mediaType: mType,
         category: category,
@@ -512,10 +475,6 @@ const Feed: React.FC = () => {
       if (thumbnailUrl) {
          metadataObj.payload = { 
              user_id: currentUser!.id,
-             author_name: metadataObj.authorName,
-             author_username: metadataObj.authorUsername,
-             author_avatar: metadataObj.authorAvatar,
-             author_verified: metadataObj.authorVerified,
              content: newPostContent,
              category: category,
              views: 0,
@@ -538,7 +497,7 @@ const Feed: React.FC = () => {
     } catch (error: any) {
       setIsUploading(false);
       console.error('Post creation error:', error);
-      toast.error('Failed to post: ' + (error.message || 'Unknown error.'));
+      alert('Failed to post: ' + (error.message || 'Unknown error.'));
     }
   };
 
@@ -590,22 +549,6 @@ const Feed: React.FC = () => {
         ))}
       </div>
 
-      {!currentUser && (
-        <div className="bg-gradient-to-r from-blue-600 to-indigo-600 rounded-2xl p-4 text-white shadow-lg mb-4 flex items-center justify-between gap-4 animate-in fade-in duration-300">
-          <div>
-            <p className="font-extrabold text-base sm:text-lg">Welcome to Next!</p>
-            <p className="text-xs sm:text-sm text-blue-100 mt-0.5">Explore posts, watch reels, or join to connect and share.</p>
-          </div>
-          <button
-            type="button"
-            onClick={() => navigate('/login')}
-            className="shrink-0 bg-white text-[#1877F2] font-black text-xs sm:text-sm px-4 py-2 rounded-xl shadow-md hover:bg-blue-50 transition-all active:scale-95"
-          >
-            Log In / Sign Up
-          </button>
-        </div>
-      )}
-
       {currentUser && (
         <div className="bg-white dark:bg-black rounded-xl shadow-sm border border-gray-100 dark:border-gray-800 overflow-hidden mb-4">
           <div className="p-4 flex gap-3">
@@ -626,7 +569,7 @@ const Feed: React.FC = () => {
                   {fileType === 'image' ? (
                     <img src={previewUrl} className="h-full w-full object-contain" referrerPolicy="no-referrer" />
                   ) : (
-                    <video src={previewUrl} controls playsInline className="h-full w-full object-contain bg-black" />
+                    <video src={previewUrl} className="h-full w-full object-cover" />
                   )}
                   <div className="absolute top-2 right-2 flex gap-2">
                     <button type="button" 
@@ -763,52 +706,25 @@ const Feed: React.FC = () => {
             <Link to="/reels" className="text-[#1877F2] text-xs font-bold hover:underline">View All</Link>
           </div>
           <div className="flex gap-3 overflow-x-auto pb-2 scrollbar-hide">
-            {reels.slice(0, 10).map(reel => {
+            {reels.slice(0, 5).map(reel => {
               const ytId = reel.source_type === 'youtube' ? reel.youtube_id : (reel.media_url?.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=))([\w-]{11})/) || [])[1];
               const isYoutube = !!ytId;
-              const posterImage = reel.thumbnail_url || (ytId ? `https://img.youtube.com/vi/${ytId}/hqdefault.jpg` : getPosterUrl(reel.media_url));
 
               return (
-                <Link to={`/reels/${reel.id}`} key={reel.id} className="group relative flex-shrink-0 w-32 h-56 rounded-xl overflow-hidden bg-zinc-900 border border-gray-200 dark:border-gray-800 shadow-sm hover:scale-[1.02] transition-transform">
-                  {posterImage ? (
-                    <img 
-                      src={posterImage} 
-                      alt={reel.content || 'Reel'} 
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" 
-                      referrerPolicy="no-referrer"
-                    />
-                  ) : reel.media_url ? (
-                    <video 
-                      src={!reel.media_url.includes('facebook') ? `${reel.media_url}#t=0.1` : reel.media_url} 
-                      preload="metadata" 
-                      muted 
-                      playsInline 
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 pointer-events-none" 
-                    />
+                <Link to={`/reels/${reel.id}`} key={reel.id} className="relative flex-shrink-0 w-32 h-56 rounded-xl overflow-hidden bg-black border dark:border-gray-800 shadow-sm">
+                  {isYoutube ? (
+                     <img src={`https://img.youtube.com/vi/${ytId}/mqdefault.jpg`} className="w-full h-full object-cover" />
                   ) : (
-                    <div className="w-full h-full flex flex-col items-center justify-center bg-zinc-800 text-zinc-500">
-                      <Clapperboard size={32} />
-                    </div>
+                    <>                     <img src={getPosterUrl(reel.media_url) || (reel.thumbnail_url) || undefined} onError={(e) => { e.currentTarget.style.display='none'; e.currentTarget.nextElementSibling?.classList.remove('hidden'); }} className={`w-full h-full object-cover ${!getPosterUrl(reel.media_url) && !reel.thumbnail_url ? 'hidden' : ''}`} />                     <video src={reel.media_url && !reel.media_url.includes('facebook') ? `${reel.media_url}#t=0.1` : undefined} preload="metadata" className={`w-full h-full object-cover ${getPosterUrl(reel.media_url) || reel.thumbnail_url ? 'hidden' : ''}`} muted playsInline />                    </>
                   )}
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent flex flex-col justify-between p-2.5">
-                    <div className="flex justify-between items-start">
-                      <div className="bg-black/50 p-1.5 rounded-full backdrop-blur-sm">
-                        <Clapperboard size={14} className="text-white" />
-                      </div>
+                  <div className="absolute inset-0 flex items-center justify-center bg-black/10">
+                    <div className="bg-black/50 p-2 rounded-full backdrop-blur-sm">
+                      <Clapperboard size={20} className="text-white" />
                     </div>
-                    <div>
-                      {reel.author_name && (
-                        <p className="text-white text-[11px] font-bold line-clamp-1 drop-shadow-sm mb-1">
-                          {reel.author_name}
-                        </p>
-                      )}
-                      <div className="flex items-center gap-1">
-                        <ThumbsUp size={11} className="text-white drop-shadow-md" />
-                        <span className="text-white text-[10px] font-bold drop-shadow-md">
-                          {reel.likesCount ?? (Array.isArray(reel.likes) ? reel.likes.length : 0)}
-                        </span>
-                      </div>
-                    </div>
+                  </div>
+                  <div className="absolute bottom-2 left-2 flex items-center gap-1 z-10">
+                     <ThumbsUp size={12} className="text-white drop-shadow-md" />
+                     <span className="text-white text-[10px] font-bold drop-shadow-md">{reel.likes?.length || 0}</span>
                   </div>
                 </Link>
               );
@@ -821,7 +737,7 @@ const Feed: React.FC = () => {
       {postsError ? (
         <div className="flex flex-col items-center justify-center p-20 gap-4">
           <p className="font-bold text-red-500">Error loading posts: {postsError.message}</p>
-          <button type="button" onClick={handleRefreshFeed} className="bg-[#1877F2] text-white px-4 py-2 rounded-lg font-bold">Retry</button>
+          <button type="button" onClick={() => window.location.reload()} className="bg-[#1877F2] text-white px-4 py-2 rounded-lg font-bold">Retry</button>
         </div>
       ) : postsLoading && posts.length === 0 ? (
         <div className="flex flex-col gap-4">
@@ -864,15 +780,9 @@ const Feed: React.FC = () => {
             </div>
           ))}
 
-          <AnimatePresence mode="popLayout">
+          <div className="space-y-4">
             {filteredPosts.map((post, index) => (
-              <motion.div 
-                key={post.id}
-                initial={{ opacity: 0, y: 30, scale: 0.95 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.9, transition: { duration: 0.2 } }}
-                transition={{ duration: 0.4, type: "spring", bounce: 0.3 }}
-              >
+              <div key={post.id} className="animate-in fade-in duration-300">
                 <PostCard 
                   post={post} 
                   onObserve={handleObserve}
@@ -883,9 +793,9 @@ const Feed: React.FC = () => {
                     slotType={Math.floor((index + 1) / 5) % 2 === 1 ? 'infeed' : 'display'} 
                   />
                 )}
-              </motion.div>
+              </div>
             ))}
-          </AnimatePresence>
+          </div>
           {hasMorePosts && (
             <div ref={loadMoreRef} className="py-4 text-center font-bold text-gray-500">
               {postsLoading ? 'Loading more...' : 'Loading...'}
@@ -900,22 +810,6 @@ const Feed: React.FC = () => {
               <p className="text-sm text-gray-400 mt-2">Be the first to create a post!</p>
             </div>
           )}
-          {!postsLoading && posts.length > 0 && filteredPosts.length === 0 && (
-            <div className="text-center py-10 bg-white dark:bg-black rounded-xl border border-gray-200 dark:border-gray-800 p-6">
-              <p className="text-gray-700 dark:text-gray-300 font-bold">No matching posts for current filters.</p>
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchQuery('');
-                  setSelectedCategory('All');
-                  setContentTypeFilter('All');
-                }}
-                className="mt-3 px-4 py-2 rounded-full bg-[#1877F2] text-white text-xs font-bold hover:opacity-90 transition-opacity"
-              >
-                Reset Filters
-              </button>
-            </div>
-          )}
         </>
       )}
 
@@ -924,7 +818,6 @@ const Feed: React.FC = () => {
         <CameraCapture 
           onCapture={(url, type) => {
             setSelectedFile(url);
-            setPreviewUrl(url);
             setFileType(type);
             setShowCamera(false);
           }}

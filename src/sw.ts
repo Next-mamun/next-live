@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-import { precacheAndRoute, cleanupOutdatedCaches } from 'workbox-precaching';
+import { precacheAndRoute } from 'workbox-precaching';
 
 import { clientsClaim } from "workbox-core";
 
@@ -7,9 +7,6 @@ declare let self: ServiceWorkerGlobalScope;
 
 self.skipWaiting();
 clientsClaim();
-
-// Automatically clean up outdated precaches from prior versions
-cleanupOutdatedCaches();
 
 // Precache static assets built by Vite
 precacheAndRoute((self as any).__WB_MANIFEST || []);
@@ -45,28 +42,18 @@ try {
     // Module 2: Silent FCM Push Purge
     if (payload.data && payload.data.action === 'DELETE_POST' && payload.data.postId) {
       console.log('[sw.ts] Silent push purge for post:', payload.data.postId);
-      const targetId = payload.data.postId;
-      try {
-        const req = indexedDB.open('NextAppDB');
-        req.onsuccess = () => {
-          const idb = req.result;
-          try {
-            const storesToClean = ['feed_videos', 'posts'].filter((name) => idb.objectStoreNames.contains(name));
-            if (storesToClean.length > 0) {
-              const tx = idb.transaction(storesToClean, 'readwrite');
-              storesToClean.forEach((storeName) => {
-                tx.objectStore(storeName).delete(targetId);
-              });
-            }
-          } catch (txErr) {
-            console.warn('[sw.ts] IndexedDB purge error:', txErr);
-          } finally {
-            idb.close();
-          }
-        };
-      } catch (err) {
-        console.warn('[sw.ts] IndexedDB open failed:', err);
-      }
+      import('dexie').then(({ default: Dexie }) => {
+         const db = new Dexie('NextAppDB');
+         db.version(2).stores({
+            users: 'id, username',
+            friends: 'id, username, friendship_id, status',
+            messages: 'id, sender_id, receiver_id, created_at',
+            posts: 'id, user_id, created_at',
+            feed_videos: 'id, videoType, mediaUrl, youtubeId, thumbnailUrl, caption, author, timestamp'
+         });
+         db.table('feed_videos').delete(payload.data.postId).catch(console.error);
+         db.table('posts').delete(payload.data.postId).catch(console.error);
+      }).catch(err => console.warn('Dexie import failed in SW:', err));
       
       // Do not show a notification for silent background sync
       return;
@@ -97,30 +84,19 @@ self.addEventListener('notificationclick', (event: any) => {
        urlToOpen = `/messages?user=${data.sender_id}`;
     } else if (data.url) {
       urlToOpen = data.url;
-    } else if (data.post_id) {
-      urlToOpen = `/post/${data.post_id}`;
-    } else if (data.type === 'friend_request' || data.type === 'friend_accept') {
-      urlToOpen = '/friends';
     }
   }
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients: any) => {
-      // If a window is already open, focus it and navigate
-      if (windowClients && windowClients.length > 0) {
-        const client = windowClients[0];
-        try {
-          client.postMessage({ type: 'NAVIGATE', url: urlToOpen });
-        } catch (e) {}
-        if ('navigate' in client) {
-          client.navigate(urlToOpen);
-        }
-        if ('focus' in client) {
+      // Check if there is already a window/tab open with the target URL
+      for (let i = 0; i < windowClients.length; i++) {
+        const client = windowClients[i];
+        if (client.url.includes(urlToOpen) && 'focus' in client) {
           return client.focus();
         }
-        return client;
       }
-      // If no open tab, launch a new window with the deep link target
+      // If not, open the target URL in a new window/tab.
       if (self.clients.openWindow) {
         return self.clients.openWindow(urlToOpen);
       }

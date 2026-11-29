@@ -17,7 +17,6 @@ import { useUpload } from '@/contexts/UploadContext';
 import ConfirmDialog from '@/components/ConfirmDialog';
 import { toast } from 'sonner';
 import { useGlobalStore } from '@/store/useGlobalStore';
-import { useContentFilter } from '@/hooks/useContentFilter';
 
 const REELS_PER_PAGE = 50;
 
@@ -142,7 +141,6 @@ const Reels: React.FC = () => {
   const { currentUser } = useAuth();
   const { showAllReels } = useTheme();
   const { addUpload } = useUpload();
-  const { scanFile } = useContentFilter();
   const queryClient = useQueryClient();
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
   const [activeReelId, setActiveReelId] = useState<string | null>(sharedReelId || null);
@@ -170,12 +168,6 @@ const Reels: React.FC = () => {
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
   }, []);
-
-  useEffect(() => {
-    return () => {
-      if (previewUrl && previewUrl.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
-    };
-  }, [previewUrl]);
 
   const { data: sharedReel } = useQuery({
     queryKey: ['shared_reel', sharedReelId],
@@ -244,18 +236,7 @@ const Reels: React.FC = () => {
               lastVisible = { doc: snapshot.docs[snapshot.docs.length - 1], isLegacy: false };
             }
           } catch (e) {
-            console.warn('Index error or fetch error on video posts with orderBy, retrying without composite index:', e);
-            try {
-              const simpleQ = query(
-                collection(db, 'posts'), 
-                where('media_type', '==', 'video'),
-                limit(REELS_PER_PAGE)
-              );
-              const snapshot = await getDocs(simpleQ);
-              data = snapshot.docs.map(d => formatReelDoc(d, 'posts'));
-            } catch (err2) {
-              console.warn('Fallback error on posts query:', err2);
-            }
+            console.warn('Error fetching video posts, falling back to legacy reels collection', e);
             isLegacy = true;
           }
         }
@@ -325,9 +306,8 @@ const Reels: React.FC = () => {
     staleTime: 1000 * 60 * 5, // 5 minutes
   });
 
+  const [reelsRandomSeed] = useState(() => globalReelsSeed);
   const deletedPostIds = useGlobalStore(state => state.deletedPostIds || []);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const hasInitialScrolled = useRef(false);
 
   const reels = useMemo(() => {
     let flatReels: any[] = Array.from(new Map((reelsData?.pages?.flatMap(p => p?.data || []) || []).map(r => [r.id, r])).values());
@@ -339,49 +319,59 @@ const Reels: React.FC = () => {
       flatReels = flatReels.filter(r => r.source_type === 'local' || (r.media_url && !r.media_url.includes('youtube.com') && !r.media_url.includes('facebook.com') && !r.media_url.includes('/embed/')));
     }
 
-    if (sharedReel) {
-      flatReels = [sharedReel, ...flatReels.filter(r => r.id !== sharedReel.id)];
+    if (flatReels.length > 0) {
+      if (sharedReel) {
+        flatReels = flatReels.filter(r => r.id !== sharedReel.id);
+      }
+      
+      const seededRandom = (seed: number) => {
+        let x = Math.sin(seed++) * 10000;
+        return x - Math.floor(x);
+      };
+      
+      let currentSeed = reelsRandomSeed;
+      // Shuffle the entire list of currently loaded reels
+      for (let i = flatReels.length - 1; i > 0; i--) {
+        const rand = seededRandom(currentSeed);
+        currentSeed += 1;
+        const j = Math.floor(rand * (i + 1));
+        [flatReels[i], flatReels[j]] = [flatReels[j], flatReels[i]];
+      }
+      
+      if (sharedReel) {
+        flatReels.unshift(sharedReel);
+      }
+    } else if (sharedReel) {
+      flatReels = [sharedReel];
     }
     
     return flatReels;
-  }, [reelsData?.pages, sharedReel, showAllReels, deletedPostIds]);
+  }, [reelsData?.pages, reelsRandomSeed, sharedReel, showAllReels, deletedPostIds]);
 
   useEffect(() => {
-    if (sharedReelId && !hasInitialScrolled.current && reels.length > 0) {
-      hasInitialScrolled.current = true;
+    if (sharedReelId) {
       setActiveReelId(sharedReelId);
-      requestAnimationFrame(() => {
+      setTimeout(() => {
         const el = document.querySelector(`[data-id="${sharedReelId}"]`);
         if (el) {
           el.scrollIntoView({ behavior: 'auto' });
         }
-      });
-    } else if (!activeReelId && reels.length > 0) {
+      }, 50);
+    } else if (reels.length > 0 && !activeReelId) {
       setActiveReelId(reels[0].id);
     }
-  }, [sharedReelId, reels.length, activeReelId]);
+  }, [sharedReelId, reels, activeReelId]);
 
-  // Instant scroll position tracker for snappy auto-play switching
-  const handleScroll = useCallback(() => {
-    if (!containerRef.current || reels.length === 0) return;
-    const container = containerRef.current;
-    const itemHeight = container.clientHeight;
-    if (itemHeight <= 0) return;
+  useEffect(() => {
+    const q = query(collection(db, 'posts'), where('media_type', '==', 'video'), orderBy('created_at', 'desc'), limit(1));
+    const unsubscribe = onSnapshot(q, () => {
+      queryClient.invalidateQueries({ queryKey: ['reels_infinite_denormalized_v1'] });
+    }, (error) => {
+      console.warn("posts onSnapshot in Reels error:", error);
+    });
 
-    const scrollY = container.scrollTop;
-    const newIndex = Math.round(scrollY / itemHeight);
-    
-    if (newIndex >= 0 && newIndex < reels.length) {
-      const targetReel = reels[newIndex];
-      if (targetReel && targetReel.id !== activeReelId) {
-        setActiveReelId(targetReel.id);
-      }
-    }
-
-    if (newIndex >= reels.length - 2 && hasNextPage && !isFetchingNextPage) {
-      fetchNextPage();
-    }
-  }, [reels, activeReelId, hasNextPage, isFetchingNextPage, fetchNextPage]);
+    return () => unsubscribe();
+  }, [queryClient]);
 
   // Refs for infinite scroll state to avoid recreating the observer
   const infiniteScrollRefs = useRef({ hasNextPage, isFetchingNextPage, fetchNextPage, reelsLength: reels.length });
@@ -394,34 +384,27 @@ const Reels: React.FC = () => {
     if (observer.current) observer.current.disconnect();
 
     observer.current = new IntersectionObserver(entries => {
-      let bestEntry: IntersectionObserverEntry | null = null;
       entries.forEach(entry => {
-        if (entry.isIntersecting && entry.intersectionRatio > 0.5) {
-          if (!bestEntry || entry.intersectionRatio > bestEntry.intersectionRatio) {
-            bestEntry = entry;
-          }
-        }
-      });
-
-      if (bestEntry) {
-        const id = (bestEntry as IntersectionObserverEntry).target.getAttribute('data-id');
-        if (id) {
-          setActiveReelId(id);
+        if (entry.isIntersecting) {
+          const id = entry.target.getAttribute('data-id');
+          if (id) setActiveReelId(id);
           
-          const index = (bestEntry as IntersectionObserverEntry).target.getAttribute('data-index');
+          // Check for infinite scroll when viewing towards the end of page
+          const index = entry.target.getAttribute('data-index');
           const { hasNextPage: hasNext, isFetchingNextPage: isFetching, fetchNextPage: fetchNext, reelsLength } = infiniteScrollRefs.current;
           
           if (index && parseInt(index) >= reelsLength - 2 && hasNext && !isFetching) {
             fetchNext();
           }
         }
-      }
-    }, { threshold: [0.5, 0.75, 0.9] });
+      });
+    }, { threshold: 0.6 });
 
+    // Clean up on unmount
     return () => {
       if (observer.current) observer.current.disconnect();
     };
-  }, []);
+  }, []); // Only create once
 
   const reelRef = useCallback((node: HTMLDivElement | null) => {
     if (node && observer.current) {
@@ -447,28 +430,13 @@ const Reels: React.FC = () => {
     return null;
   };
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    const inputEl = e.target;
     if (file) {
-      const isVid = file.type.startsWith('video/') || /\.(mp4|mov|avi|mkv|webm|3gp|flv|wmv|m4v|ts|ogv)$/i.test(file.name);
-      if (!isVid) {
-        toast.error('Please select a valid video file (MP4, MOV, WebM, MKV, etc.).');
+      if (file.size > 10 * 1024 * 1024) {
+        alert('File is too large. Please select a video under 10MB.');
         return;
       }
-      if (file.size > 250 * 1024 * 1024) {
-        toast.error('File is too large. Please select a video under 250MB.');
-        return;
-      }
-
-      // Ultra-strict AI Content Scanning for Reels
-      const isSafe = await scanFile(file, inputEl);
-      if (!isSafe) {
-        setLocalFile(null);
-        setPreviewUrl(null);
-        return;
-      }
-
       setLocalFile(file);
       setPreviewUrl(URL.createObjectURL(file));
     }
@@ -494,7 +462,6 @@ const Reels: React.FC = () => {
     };
 
     addUpload(localFile, 'reel', {
-      userId: currentUser?.id,
       payload,
       onSuccess: () => {
         queryClient.invalidateQueries({ queryKey: ['reels_infinite_denormalized_v1'] });
@@ -504,7 +471,6 @@ const Reels: React.FC = () => {
     setIsUploadModalOpen(false);
     setCaption('');
     setLocalFile(null);
-    if (previewUrl && previewUrl.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
     setPreviewUrl(null);
   };
 
@@ -517,9 +483,6 @@ const Reels: React.FC = () => {
     const id = deleteConfirmId;
     setDeleteConfirmId(null);
 
-    const targetReel = reels.find((r: any) => r.id === id);
-    const targetCol = targetReel?.source_collection === 'reels' ? 'reels' : 'posts';
-
     // Optimistic delete
     queryClient.setQueriesData({ queryKey: ['reels_infinite_denormalized_v1'] }, (oldData: any) => {
       if (!oldData || !oldData.pages) return oldData;
@@ -531,22 +494,13 @@ const Reels: React.FC = () => {
         }))
       };
     });
-    const globalStore = useGlobalStore.getState();
-    globalStore.setDeletedPostIds([...new Set([...(globalStore.deletedPostIds || []), id])]);
-
     try {
-      localDB.posts.delete(id).catch(() => {});
-      localDB.feed_videos.delete(id).catch(() => {});
-      await setDoc(doc(db, 'deleted_posts', id), {
-        postId: id,
-        user_id: currentUser?.id || targetReel?.user_id || '',
-        deletedAt: new Date().toISOString()
-      });
-      await deleteDoc(doc(db, targetCol, id));
-      toast.success('Reel deleted');
+      localDB.posts.delete(id);
+      localDB.feed_videos.delete(id);
+      await setDoc(doc(db, 'deleted_posts', id), { postId: id, deletedAt: new Date().toISOString() });
+      await deleteDoc(doc(db, 'posts', id));
     } catch (e) {
       console.error(e);
-      toast.error('Failed to delete reel');
       queryClient.invalidateQueries({ queryKey: ['reels_infinite_denormalized_v1'] });
     }
   };
@@ -555,31 +509,8 @@ const Reels: React.FC = () => {
 
   if (reelsLoading && reels.length === 0) return <div className="h-screen flex items-center justify-center text-[#1877F2] font-black">Loading Reels...</div>;
 
-  const openAuthModal = useGlobalStore((state) => state.openAuthModal);
-
   return (
-    <div 
-      id="reels-feed-container"
-      ref={containerRef}
-      onScroll={handleScroll}
-      className="fixed inset-0 z-40 bg-black overflow-y-scroll snap-y snap-mandatory hide-scrollbar flex flex-col md:items-center overscroll-y-contain"
-    >
-      {/* Floating Create Reel Trigger */}
-      <button
-        type="button"
-        onClick={() => {
-          if (!currentUser) {
-            openAuthModal(() => setIsUploadModalOpen(true), 'Sign in to create and share a reel');
-            return;
-          }
-          setIsUploadModalOpen(true);
-        }}
-        className="fixed top-4 right-16 md:right-8 z-50 flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#1877F2] hover:bg-blue-600 text-white text-xs font-bold shadow-lg backdrop-blur-md transition-all active:scale-95"
-        title="Create Reel"
-      >
-        <Plus size={16} />
-        <span>Create</span>
-      </button>
+    <div className="fixed inset-0 z-40 bg-black overflow-y-scroll snap-y snap-mandatory scroll-smooth hide-scrollbar flex flex-col md:items-center">
       {reels.length === 0 ? (
         <div className="h-full w-full flex flex-col items-center justify-center text-white/50 px-10 text-center shrink-0 mix-blend-screen">
           <Video size={80} strokeWidth={1} className="mb-4 opacity-20" />
@@ -638,7 +569,7 @@ const Reels: React.FC = () => {
                 {localFile && previewUrl ? (
                   <div className="relative w-full h-full flex flex-col items-center justify-center">
                       <video src={previewUrl} className="w-full h-full object-contain" controls />
-                      <button onClick={(e) => { e.stopPropagation(); if (previewUrl.startsWith('blob:')) URL.revokeObjectURL(previewUrl); setLocalFile(null); setPreviewUrl(null); }} className="absolute top-2 right-2 bg-black/50 text-white p-2 rounded-full hover:bg-red-500"><X size={16} /></button>
+                      <button onClick={(e) => { e.stopPropagation(); setLocalFile(null); setPreviewUrl(null); }} className="absolute top-2 right-2 bg-black/50 text-white p-2 rounded-full hover:bg-red-500"><X size={16} /></button>
                   </div>
                 ) : (
                   <div className="flex flex-col items-center gap-3 p-6 text-center">
@@ -647,7 +578,7 @@ const Reels: React.FC = () => {
                       </div>
                       <div>
                         <p className="font-bold text-gray-700 dark:text-gray-300">Upload Video</p>
-                        <p className="text-xs text-gray-400 mt-1">MP4, MOV (Max 250MB)</p>
+                        <p className="text-xs text-gray-400 mt-1">MP4, MOV (Max 10MB)</p>
                       </div>
                   </div>
                 )}
@@ -746,127 +677,36 @@ const ReelItem: React.FC<{ reel: any, isActive: boolean, isNeighbor: boolean, on
   const ytId = reel.source_type === 'youtube' ? reel.youtube_id : ((reel.media_url?.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=))([\w-]{11})/) || [])[1]);
 
   useEffect(() => {
-    const handleOtherVideoPlaying = (e: any) => {
-      if (e.detail?.src && e.detail.src !== reel.media_url) {
-        if (videoRef.current) {
-          videoRef.current.pause();
-          videoRef.current.currentTime = 0;
+    const handleOtherVideoPlaying = (e: CustomEvent) => {
+      if (e.detail.src !== reel.media_url) {
+        if (!videoRef.current?.paused) {
+          videoRef.current?.pause();
+          setIsPlaying(false);
         }
-        setIsPlaying(false);
       }
     };
-    window.addEventListener('single-video-play', handleOtherVideoPlaying as any);
-    return () => {
-      window.removeEventListener('single-video-play', handleOtherVideoPlaying as any);
-      if (videoRef.current) {
-        videoRef.current.pause();
-        videoRef.current.currentTime = 0;
-      }
-    };
+    window.addEventListener('single-video-play' as any, handleOtherVideoPlaying);
+    return () => window.removeEventListener('single-video-play' as any, handleOtherVideoPlaying);
   }, [reel.media_url]);
-
-  // Load comments when comments drawer is opened
-  useEffect(() => {
-    if (!showComments) return;
-    let active = true;
-    (async () => {
-      try {
-        const cSnap = await getDocs(query(collection(db, 'comments'), where('post_id', '==', reel.id)));
-        const fetchedComments = await Promise.all(cSnap.docs.map(async cd => {
-          const cdData = cd.data();
-          let profileData: any = null;
-          if (cdData.author_name) {
-            profileData = {
-              display_name: cdData.author_name,
-              username: cdData.author_username || 'user',
-              avatar_url: cdData.author_avatar || '',
-              is_verified: Boolean(cdData.author_verified)
-            };
-          } else {
-            try {
-              const cached = await localDB.users.get(cdData.user_id);
-              if (cached) {
-                profileData = {
-                  display_name: cached.display_name || cached.name || 'User',
-                  username: cached.username || 'user',
-                  avatar_url: cached.avatar_url || cached.avatar || '',
-                  is_verified: Boolean(cached.is_verified)
-                };
-              } else {
-                const prof = await getUserProfile(cdData.user_id);
-                if (prof) profileData = prof;
-              }
-            } catch(e) {}
-          }
-          return {
-            id: cd.id,
-            ...cdData,
-            profiles: profileData || {
-              display_name: 'User',
-              username: 'user',
-              avatar_url: ''
-            }
-          };
-        }));
-        fetchedComments.sort((a: any, b: any) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
-        if (active && fetchedComments.length > 0) {
-          setComments(fetchedComments);
-          setCommentsCount(fetchedComments.length);
-        }
-      } catch (err) {
-        console.warn('Error fetching comments for reel:', err);
-      }
-    })();
-    return () => { active = false; };
-  }, [showComments, reel.id]);
 
   useEffect(() => {
     if (isActive) {
-      // Pause all other video elements in the document to prevent background audio/playback
-      try {
-        document.querySelectorAll('video').forEach((v: HTMLVideoElement) => {
-          if (v !== videoRef.current) {
-            v.pause();
-            v.currentTime = 0;
-          }
-        });
-      } catch (e) {}
-
       setIsPlaying(true);
       if (videoRef.current) {
         videoRef.current.currentTime = 0;
-        const playPromise = videoRef.current.play();
-        if (playPromise !== undefined) {
-          playPromise
-            .then(() => {
-              setIsPlaying(true);
-              window.dispatchEvent(new CustomEvent('single-video-play', { detail: { src: reel.media_url } }));
-            })
-            .catch((e) => {
-              console.log("Unmuted autoplay restricted, attempting muted autoplay", e);
-              if (videoRef.current) {
-                videoRef.current.muted = true;
-                setIsMuted(true);
-                videoRef.current.play().then(() => {
-                  setIsPlaying(true);
-                  window.dispatchEvent(new CustomEvent('single-video-play', { detail: { src: reel.media_url } }));
-                }).catch((err) => {
-                  console.log("Autoplay prevented by browser", err);
-                  setIsPlaying(false);
-                });
-              }
-            });
-        }
+        videoRef.current.play().then(() => {
+            window.dispatchEvent(new CustomEvent('single-video-play', { detail: { src: reel.media_url } }));
+        }).catch(e => {
+            console.log("Autoplay prevented", e);
+            setIsPlaying(false);
+        });
       }
       if (isYouTube) {
-        window.dispatchEvent(new CustomEvent('single-video-play', { detail: { src: reel.media_url } }));
+          window.dispatchEvent(new CustomEvent('single-video-play', { detail: { src: reel.media_url } }));
       }
     } else {
       setIsPlaying(false);
-      if (videoRef.current) {
-        videoRef.current.pause();
-        videoRef.current.currentTime = 0;
-      }
+      videoRef.current?.pause();
     }
   }, [isActive, reel.media_url, isYouTube]);
 
@@ -925,15 +765,13 @@ const ReelItem: React.FC<{ reel: any, isActive: boolean, isNeighbor: boolean, on
     }
   };
 
-  const openAuthModal = useGlobalStore((state) => state.openAuthModal);
-
   const handleLike = async (e?: React.MouseEvent) => {
     if (e) {
       e.stopPropagation();
       e.preventDefault();
     }
     if (!currentUser) {
-      openAuthModal(() => handleLike(), 'Sign in to like this reel');
+      window.location.href = `/login?returnUrl=${encodeURIComponent(`/reels/${reel.id}`)}`;
       return;
     }
 
@@ -979,7 +817,9 @@ const ReelItem: React.FC<{ reel: any, isActive: boolean, isNeighbor: boolean, on
         } else {
           const q = query(collection(db, 'likes'), where('post_id', '==', reel.id), where('user_id', '==', currentUser.id));
           const snap = await getDocs(q).catch(() => ({ docs: [] } as any));
-          await Promise.all((snap.docs || []).map((d: any) => deleteDoc(doc(db, 'likes', d.id)).catch(() => {})));
+          (snap.docs || []).forEach(async (d: any) => {
+            await deleteDoc(doc(db, 'likes', d.id)).catch(() => {});
+          });
         }
       } catch (e) {
         console.warn('Like background sync notice:', e);
@@ -990,25 +830,16 @@ const ReelItem: React.FC<{ reel: any, isActive: boolean, isNeighbor: boolean, on
   const handleComment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!commentText.trim()) return;
-    if (!currentUser) {
-      openAuthModal(() => handleComment(e), 'Sign in to comment on this reel');
-      return;
-    }
+    if (!currentUser) return;
 
     const submittedText = commentText.trim();
     const newComment = {
-      id: `comment_${Date.now()}`,
+      id: `local_${Date.now()}`,
       post_id: reel.id,
       user_id: currentUser.id,
       content: submittedText,
       created_at: new Date().toISOString(),
-      profiles: {
-        id: currentUser.id,
-        display_name: currentUser.display_name || 'User',
-        username: currentUser.username || 'user',
-        avatar_url: currentUser.avatar_url || '',
-        is_verified: currentUser.is_verified || false
-      }
+      profiles: currentUser
     };
 
     // 1. Optimistic UI update
@@ -1031,16 +862,7 @@ const ReelItem: React.FC<{ reel: any, isActive: boolean, isNeighbor: boolean, on
     // 4. Background comment doc & notification
     (async () => {
       try {
-        const commentData = {
-          post_id: reel.id,
-          user_id: currentUser.id,
-          content: submittedText,
-          created_at: newComment.created_at,
-          author_name: currentUser.display_name || 'User',
-          author_username: currentUser.username || 'user',
-          author_avatar: currentUser.avatar_url || '',
-          author_verified: Boolean(currentUser.is_verified)
-        };
+        const commentData = { post_id: reel.id, user_id: currentUser.id, content: submittedText, created_at: newComment.created_at };
         await addDoc(collection(db, 'comments'), commentData);
         if (reel.user_id !== currentUser.id) {
           await addDoc(collection(db, 'notifications'), {
@@ -1143,7 +965,7 @@ const ReelItem: React.FC<{ reel: any, isActive: boolean, isNeighbor: boolean, on
           <>
             <video 
               ref={videoRef}
-              src={reel.media_url || undefined} 
+              src={reel.media_url ? (reel.media_url.includes('#t=') || isYouTubeUrl ? reel.media_url : `${reel.media_url}#t=0.001`) : undefined} 
               poster={poster || reel.thumbnail_url || (reel.media_url && !isYouTube ? getPosterUrl(reel.media_url) : undefined)}
               preload={isNeighbor || isActive ? "auto" : "metadata"}
               loop 
@@ -1152,13 +974,7 @@ const ReelItem: React.FC<{ reel: any, isActive: boolean, isNeighbor: boolean, on
               onPointerDown={handlePointerDown}
               onPointerUp={handlePointerUp}
               onPointerLeave={handlePointerUp}
-              onClick={(e) => {
-                if (isMuted && videoRef.current) {
-                  videoRef.current.muted = false;
-                  setIsMuted(false);
-                }
-                togglePlayPause(e);
-              }}
+              onClick={togglePlayPause}
               className="w-full h-full object-contain cursor-pointer"
             />
             {!isPlaying && (
@@ -1189,18 +1005,16 @@ const ReelItem: React.FC<{ reel: any, isActive: boolean, isNeighbor: boolean, on
       <div className="absolute inset-0 z-10 flex flex-col justify-end p-4 bg-gradient-to-t from-black/80 via-transparent to-transparent pointer-events-none">
         <div className="flex items-end justify-between w-full md:w-[450px] mx-auto pointer-events-auto pb-16 md:pb-4">
           <div className="space-y-3 max-w-[80%]">
-            <div className="flex items-center gap-3">
-              <Link to={`/profile/${creator.username}`} className="flex items-center gap-3 group">
-                <ProfileAvatar userId={reel.user_id} defaultAvatar={creator.avatar_url} name={creator.display_name} className="w-[48px] h-[48px] rounded-full object-cover border-2 border-white/80 shadow-md" />
-                <div className="flex flex-col">
-                  <span className="text-white font-bold text-sm drop-shadow-md group-hover:underline flex items-center gap-1">
-                    {creator.display_name}
-                    {creator.is_verified && <VerifiedBadge />}
-                  </span>
-                  <span className="text-white/80 text-xs">@{creator.username}</span>
-                </div>
-              </Link>
-            </div>
+            <Link to={`/profile/${creator.username}`} className="flex items-center gap-3 group">
+              <ProfileAvatar userId={reel.user_id} defaultAvatar={creator.avatar_url} name={creator.display_name} className="w-[48px] h-[48px] rounded-full object-cover border-2 border-white/80 shadow-md" />
+              <div className="flex flex-col">
+                <span className="text-white font-bold text-sm drop-shadow-md group-hover:underline flex items-center gap-1">
+                  {creator.display_name}
+                  {creator.is_verified && <VerifiedBadge />}
+                </span>
+                <span className="text-white/80 text-xs">@{creator.username}</span>
+              </div>
+            </Link>
             
             <p className="text-white text-sm drop-shadow-md leading-snug line-clamp-2">{reel.content}</p>
             

@@ -1,69 +1,20 @@
 import express from 'express';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import admin from 'firebase-admin';
-import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import fs from 'fs';
 import { createClient } from '@supabase/supabase-js';
 import { Redis } from '@upstash/redis';
-import { GoogleGenAI } from '@google/genai';
 
-function getValidSupabaseUrl(): string {
-  let raw =
-    process.env.NEXT_PUBLIC_SUPABASE_URL ||
-    process.env.VITE_SUPABASE_URL ||
-    'https://zdrubxtuxotqyasmsuqz.supabase.co';
-
-  if (!raw || typeof raw !== 'string') {
-    return 'https://zdrubxtuxotqyasmsuqz.supabase.co';
-  }
-  raw = raw.trim();
-  if (raw.startsWith('http://') || raw.startsWith('https://')) {
-    return raw;
-  }
-  return `https://${raw}${raw.includes('.') ? '' : '.supabase.co'}`;
-}
-
-function getFirebaseDatabaseId(): string | undefined {
-  try {
-    const cfgPath = path.join(process.cwd(), 'firebase-applet-config.json');
-    if (fs.existsSync(cfgPath)) {
-      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-      if (cfg.firestoreDatabaseId && cfg.firestoreDatabaseId !== '(default)') {
-        return cfg.firestoreDatabaseId;
-      }
-    }
-  } catch (e) {
-    console.warn('Could not read firebase-applet-config.json:', e);
-  }
-  return undefined;
-}
-
-function getAdminFirestore() {
-  const dbId = getFirebaseDatabaseId();
-  return dbId ? getFirestore(admin.app(), dbId) : admin.firestore();
-}
-
-function getServerRedis() {
-  const redisUrl = process.env.UPSTASH_REDIS_REST_URL || process.env.VITE_UPSTASH_REDIS_REST_URL || 'https://relative-oyster-81682.upstash.io';
-  const redisToken = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.VITE_UPSTASH_REDIS_REST_TOKEN || 'gQAAAAAAAT8SAAIgcDFkZTBkNjg1ZmE2NzE0NjFkYjUzOGU3MTRkYWM2YzgwZQ';
-  return new Redis({ url: redisUrl, token: redisToken });
-}
-
-function getServerAiClient() {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) return null;
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } }
-  });
-}
 
 async function startServer() {
   const app = express();
   const PORT = 3000;
 
   // Initialize Firebase Admin
+  // Use service account from env if available, otherwise it might fail to send notifications
+  // but we can at least start the server.
   const serviceAccountVar = process.env.FIREBASE_SERVICE_ACCOUNT;
   let serviceAccount = null;
 
@@ -84,34 +35,26 @@ async function startServer() {
     }
   }
 
-  let firebaseProjectId: string | undefined;
-  try {
-    const cfgPath = path.join(process.cwd(), 'firebase-applet-config.json');
-    if (fs.existsSync(cfgPath)) {
-      firebaseProjectId = JSON.parse(fs.readFileSync(cfgPath, 'utf8')).projectId;
-    }
-  } catch {}
-
   if (serviceAccount) {
     try {
       admin.initializeApp({
-        credential: admin.credential.cert(serviceAccount),
-        ...(firebaseProjectId ? { projectId: firebaseProjectId } : {})
+        credential: admin.credential.cert(serviceAccount)
       });
       console.log('Firebase Admin initialized with service account.');
     } catch (e) {
       console.error('Failed to initialize Firebase admin:', e);
     }
   } else {
-    console.warn('Service account not found. Using default credentials.');
+    // Try to check if we are in environment where default credentials work
+    console.warn('Service account not found. Push notifications may fail.');
     try {
-      admin.initializeApp(firebaseProjectId ? { projectId: firebaseProjectId } : undefined);
+        admin.initializeApp();
     } catch (e) {
-      console.error('Default Admin initialization failed:', e);
+        console.error('Default Admin initialization failed:', e);
     }
   }
 
-  app.use(express.json({ limit: '10mb' }));
+  app.use(express.json());
 
   // API Routes
   app.get('/api/health', async (req, res) => {
@@ -127,7 +70,7 @@ async function startServer() {
 
     // 1. Check Supabase
     try {
-      const supabaseUrl = getValidSupabaseUrl();
+      const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.VITE_SUPABASE_URL || 'https://zdrubxtuxotqyasmsuqz.supabase.co';
       const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpkcnVieHR1eG90cXlhc21zdXF6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzE0MjYwMjUsImV4cCI6MjA4NzAwMjAyNX0.bmabhbjLx_ZUmW0wJRx9fUY8Noiv9dz8i-pzWe-PEyI';
       const supabase = createClient(supabaseUrl, supabaseAnonKey);
       const { error } = await supabase.from('messages').select('id').limit(1);
@@ -142,7 +85,9 @@ async function startServer() {
 
     // 2. Check Upstash Redis
     try {
-      const redis = getServerRedis();
+      const redisUrl = process.env.VITE_UPSTASH_REDIS_REST_URL || 'https://relative-oyster-81682.upstash.io';
+      const redisToken = process.env.VITE_UPSTASH_REDIS_REST_TOKEN || 'gQAAAAAAAT8SAAIgcDFkZTBkNjg1ZmE2NzE0NjFkYjUzOGU3MTRkYWM2YzgwZQ';
+      const redis = new Redis({ url: redisUrl, token: redisToken });
       const ping = await redis.ping();
       if (ping === 'PONG') {
         status.redis = 'ONLINE';
@@ -155,7 +100,7 @@ async function startServer() {
 
     // 3. Check Firebase Admin Connection
     try {
-      const db = getAdminFirestore();
+      const db = admin.firestore();
       await db.listCollections();
       status.firebase = 'ONLINE';
     } catch (err: any) {
@@ -204,128 +149,25 @@ async function startServer() {
     });
   });
 
-  // Server-side Gemini AI Endpoints
-  app.post('/api/ai/enhance-post', async (req, res) => {
-    const { text } = req.body || {};
-    if (!text || typeof text !== 'string') {
-      return res.status(400).json({ error: 'text is required' });
-    }
-    const ai = getServerAiClient();
-    if (!ai) {
-      return res.json({ text });
-    }
-    try {
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.8-flash',
-        contents: `Enhance the following social media post to make it more engaging and friendly, but keep it concise: "${text}"`,
-      });
-      return res.json({ text: response.text || text });
-    } catch (error: any) {
-      console.error('Gemini enhance-post error:', error?.message || error);
-      return res.json({ text });
-    }
-  });
-
-  app.post('/api/ai/generate-bio', async (req, res) => {
-    const { username } = req.body || {};
-    const safeName = typeof username === 'string' && username.trim() ? username.trim() : 'friend';
-    const ai = getServerAiClient();
-    if (!ai) {
-      return res.json({ bio: 'Just joined Next!' });
-    }
-    try {
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.8-flash',
-        contents: `Create a funny and creative one-sentence bio for a user named ${safeName} for a new social media app called Next.`,
-      });
-      return res.json({ bio: response.text || 'Just joined Next!' });
-    } catch (error: any) {
-      console.error('Gemini generate-bio error:', error?.message || error);
-      return res.json({ bio: 'Exploring the world of Next.' });
-    }
-  });
-
-  // Server-side Upstash Redis Cache Proxy (keeps Redis token off the client)
-  app.post('/api/cache', async (req, res) => {
-    const { action, key, keys, value, ttl } = req.body || {};
-    try {
-      const redis = getServerRedis();
-      if (action === 'get' && typeof key === 'string') {
-        const result = await redis.get(key);
-        return res.json({ result });
-      }
-      if (action === 'set' && typeof key === 'string') {
-        await redis.set(key, value);
-        return res.json({ success: true });
-      }
-      if (action === 'setex' && typeof key === 'string') {
-        await redis.setex(key, Number(ttl) || 60, value);
-        return res.json({ success: true });
-      }
-      if (action === 'del') {
-        const targetKeys = Array.isArray(keys) ? keys : (typeof key === 'string' ? [key] : []);
-        if (targetKeys.length > 0) {
-          await redis.del(...targetKeys);
-        }
-        return res.json({ success: true });
-      }
-      if (action === 'keys' && typeof key === 'string') {
-        const result = await redis.keys(key);
-        return res.json({ result });
-      }
-      if (action === 'invalidate-posts') {
-        const matched = await redis.keys('posts_cache_*');
-        if (matched.length > 0) {
-          await redis.del(...matched);
-        }
-        return res.json({ success: true, cleared: matched.length });
-      }
-      return res.status(400).json({ error: 'Invalid cache action' });
-    } catch (err: any) {
-      console.warn('Cache proxy error:', err?.message || err);
-      return res.status(200).json({ result: null, success: false });
-    }
-  });
-
   app.post('/api/send-notification', async (req, res) => {
-    const { token, title, body, data, userId } = req.body;
+    const { token, title, body, data } = req.body;
 
     if (!token) {
       return res.status(400).json({ error: 'FCM token is required' });
     }
 
     try {
-      const stringData: Record<string, string> = {};
-      if (data && typeof data === 'object') {
-        for (const [key, val] of Object.entries(data)) {
-          if (val !== undefined && val !== null) {
-            stringData[key] = typeof val === 'string' ? val : String(val);
-          }
-        }
-      }
-
-      const notifTitle = String(title || 'New Notification');
-      const notifBody = String(body || '');
-      const targetUrl = stringData.url || (stringData.sender_id ? `/messages?user=${stringData.sender_id}` : '/messages');
-
       const response = await admin.messaging().send({
         token,
         notification: {
-          title: notifTitle,
-          body: notifBody,
+          title,
+          body,
         },
-        data: stringData,
+        data: data || {},
         android: {
           priority: 'high',
           notification: {
-            title: notifTitle,
-            body: notifBody,
-            sound: 'default',
-            priority: 'max',
-            channelId: 'high_importance_channel',
-            defaultSound: true,
-            defaultVibrateTimings: true,
-            clickAction: 'FLUTTER_NOTIFICATION_CLICK'
+            sound: 'default'
           }
         },
         webpush: {
@@ -333,79 +175,16 @@ async function startServer() {
             Urgency: 'high'
           },
           notification: {
-            title: notifTitle,
-            body: notifBody,
             requireInteraction: true,
-            icon: stringData.sender_avatar || '/favicon.ico',
-            badge: '/favicon.ico',
-            tag: stringData.chat_id || stringData.sender_id || 'next_notification',
-            renotify: true,
-            data: stringData
-          },
-          fcmOptions: {
-            link: targetUrl
+            icon: '/favicon.ico'
           }
         }
       });
       res.json({ success: true, messageId: response });
     } catch (error: any) {
-      const isNotRegistered = 
-        error?.errorInfo?.code === 'messaging/registration-token-not-registered' ||
-        error?.code === 'messaging/registration-token-not-registered' ||
-        error?.code === 'messaging/invalid-registration-token' ||
-        (typeof error?.message === 'string' && (
-          error.message.includes('NotRegistered') ||
-          error.message.includes('registration-token-not-registered') ||
-          error.message.includes('invalid-registration-token')
-        ));
-
-      if (isNotRegistered) {
-        console.log(`[FCM] Token no longer registered or expired (${token.substring(0, 10)}...). Removing stale token.`);
-        
-        try {
-          const firestore = getAdminFirestore();
-          if (userId) {
-            firestore.collection('profiles').doc(userId).update({
-              fcm_token: FieldValue.delete()
-            }).catch(() => {});
-          } else {
-            firestore.collection('profiles').where('fcm_token', '==', token).get().then(snap => {
-              snap.forEach(d => {
-                d.ref.update({ fcm_token: FieldValue.delete() }).catch(() => {});
-              });
-            }).catch(() => {});
-          }
-        } catch (cleanupErr) {
-          // Ignore cleanup errors
-        }
-
-        return res.json({ success: false, notRegistered: true, message: 'FCM token not registered or expired' });
-      }
-
-      console.warn('[FCM] Send notification warning:', error?.message || error);
-      res.json({ success: false, error: error?.message || 'Failed to send notification' });
+      console.error('Error sending message:', error);
+      res.status(500).json({ error: error.message });
     }
-  });
-
-  // Search Engine & Crawler Routes
-  app.get('/sitemap.xml', (req, res) => {
-    const sitemapPath = path.join(process.cwd(), 'public', 'sitemap.xml');
-    if (fs.existsSync(sitemapPath)) {
-      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-      res.setHeader('Cache-Control', 'public, max-age=3600');
-      return res.sendFile(sitemapPath);
-    }
-    res.status(404).send('Sitemap not found');
-  });
-
-  app.get('/robots.txt', (req, res) => {
-    const robotsPath = path.join(process.cwd(), 'public', 'robots.txt');
-    if (fs.existsSync(robotsPath)) {
-      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-      res.setHeader('Cache-Control', 'public, max-age=3600');
-      return res.sendFile(robotsPath);
-    }
-    res.status(404).send('Robots.txt not found');
   });
 
   // Vite middleware for development

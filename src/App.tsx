@@ -5,7 +5,6 @@ import Navbar from '@/components/Navbar';
 import Sidebar from '@/components/Sidebar';
 import BottomNav from '@/components/BottomNav';
 import NextoRobot from '@/components/NextoRobot';
-import OTAUpdateBanner from '@/components/OTAUpdateBanner';
 import { UserProfile as User } from '@/types';
 import { auth, db } from '@/lib/firebase';
 import { generateBio } from '@/services/geminiService';
@@ -17,36 +16,16 @@ import { requestNotificationPermission } from '@/services/notificationService';
 import { toast } from 'sonner';
 import { useQueryClient } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
-import ErrorBoundary from '@/components/ErrorBoundary';
 
-// Robust dynamic import and chunk loading failure handler (Prevents White Screen of Death on updates)
-const handleDynamicImportError = async (err: any) => {
-  const msg = String(err?.message || err?.reason?.message || err || '');
-  const isChunkErr =
-    msg.includes('Failed to fetch dynamically imported module') ||
-    msg.includes('error loading dynamically imported module') ||
-    msg.includes('Loading chunk') ||
-    msg.includes('Importing a module script failed');
-
-  if (isChunkErr) {
-    console.warn("⚠️ [Next Deploy Recovery] Chunk hash mismatch detected. Refreshing cache...", msg);
-    const key = 'chunk_reload_lock_' + window.location.pathname;
-    const lastReload = Number(sessionStorage.getItem(key) || '0');
-    if (Date.now() - lastReload > 8000) {
-      sessionStorage.setItem(key, String(Date.now()));
-      if ('caches' in window) {
-        try {
-          const names = await caches.keys();
-          await Promise.all(names.map(n => caches.delete(n)));
-        } catch (_) {}
-      }
+// Handle dynamic import errors
+window.addEventListener('error', (e) => {
+  if (e.message && e.message.includes('Failed to fetch dynamically imported module')) {
+    if (!sessionStorage.getItem('reloaded-for-chunk')) {
+      sessionStorage.setItem('reloaded-for-chunk', 'true');
       window.location.reload();
     }
   }
-};
-
-window.addEventListener('error', (e) => handleDynamicImportError(e.error || e.message));
-window.addEventListener('unhandledrejection', (e) => handleDynamicImportError(e.reason));
+});
 
 // Primary pages imported directly for instant loading
 import Feed from '@/pages/Feed';
@@ -60,175 +39,21 @@ import Lab from '@/pages/Lab';
 import Cinema from '@/pages/Cinema';
 import Meet from '@/pages/Meet';
 import DeepLinkRouterGuard from '@/components/DeepLinkRouterGuard';
-import { AuthBottomSheet } from '@/components/AuthBottomSheet';
-import { GuestLockedView } from '@/components/GuestLockedView';
 
-// Safe lazy loader that gracefully retries after clearing stale chunk caches
-const safeLazy = (importFn: () => Promise<any>) =>
-  lazy(async () => {
-    try {
-      return await importFn();
-    } catch (err: any) {
-      console.warn('⚠️ [SafeLazy] Chunk loading failed, auto-cleaning cache and reloading...', err);
-      if ('caches' in window) {
-        try {
-          const names = await caches.keys();
-          await Promise.all(names.map(n => caches.delete(n)));
-        } catch (_) {}
-      }
-      const reloadKey = 'safe_lazy_reload_' + window.location.pathname;
-      if (!sessionStorage.getItem(reloadKey)) {
-        sessionStorage.setItem(reloadKey, 'true');
-        window.location.reload();
-        return new Promise(() => {}); // Hold execution until reload
-      }
-      throw err;
-    }
-  });
-
-// Secondary pages with safe lazy loading
-const Login = safeLazy(() => import('@/pages/Login'));
-const Register = safeLazy(() => import('@/pages/Register'));
-const Settings = safeLazy(() => import('@/pages/Settings'));
-const ChildSafety = safeLazy(() => import('@/pages/ChildSafety'));
-const Features = safeLazy(() => import('@/pages/Features'));
+// Less common pages can remain lazy
+const Login = lazy(() => import('@/pages/Login'));
+const Register = lazy(() => import('@/pages/Register'));
+const Settings = lazy(() => import('@/pages/Settings'));
+const ChildSafety = lazy(() => import('@/pages/ChildSafety'));
 
 import { useGlobalStore } from '@/store/useGlobalStore';
 import { AuthContext, AuthContextType, ThemeContext, ThemeContextType, useAuth, useTheme } from '@/contexts/AuthContext';
-import { playNotificationSound, showInAppNotificationToast, listenForegroundMessages } from '@/services/notificationService';
-import { useNetworkReconciliation } from '@/hooks/useNetworkReconciliation';
 
 const AppLayout: React.FC = () => {
   const { currentUser } = useAuth();
-  useNetworkReconciliation(currentUser?.id);
   const location = useLocation();
   const navigate = useNavigate();
-  const isAuthPage = location.pathname === '/login' || location.pathname === '/register';
   const isMessages = location.pathname.startsWith('/messages');
-  const isChatOpen = useGlobalStore(state => state.isChatOpen);
-  const setIsChatOpen = useGlobalStore(state => state.setIsChatOpen);
-
-  // Global navigator for push notification clicks
-  useEffect(() => {
-    (window as any).__appNavigate = (url: string) => {
-      navigate(url);
-    };
-    return () => {
-      delete (window as any).__appNavigate;
-    };
-  }, [navigate]);
-
-  // Handle messages from service worker (e.g. notificationclick navigation)
-  useEffect(() => {
-    if ('serviceWorker' in navigator) {
-      const handleSwMsg = (event: MessageEvent) => {
-        if (event.data?.type === 'NAVIGATE' && event.data?.url) {
-          navigate(event.data.url);
-        }
-      };
-      navigator.serviceWorker.addEventListener('message', handleSwMsg);
-      return () => {
-        navigator.serviceWorker.removeEventListener('message', handleSwMsg);
-      };
-    }
-  }, [navigate]);
-
-  // Foreground FCM message listener
-  useEffect(() => {
-    let unsubForeground: any;
-    listenForegroundMessages((payload) => {
-      if (localStorage.getItem('next_media_notif_messages') === 'false' && payload.data?.type === 'message') {
-        return;
-      }
-      const senderId = payload.data?.sender_id;
-      const targetUrl = payload.data?.url || (payload.data?.type === 'message' && senderId ? `/messages?user=${senderId}` : '/');
-      const title = payload.notification?.title || payload.data?.title || 'New Notification';
-      const body = payload.notification?.body || payload.data?.body || 'You have a new message';
-
-      const { isChatOpen, activeChatId } = useGlobalStore.getState();
-      if (payload.data?.type === 'message' && isChatOpen && activeChatId === senderId) {
-        playNotificationSound();
-        return;
-      }
-
-      playNotificationSound();
-      showInAppNotificationToast({
-        title,
-        body,
-        avatar: payload.data?.sender_avatar,
-        url: targetUrl,
-        type: payload.data?.type,
-        senderId
-      });
-    }).then(unsub => {
-      unsubForeground = unsub;
-    });
-
-    return () => {
-      if (typeof unsubForeground === 'function') {
-        unsubForeground();
-      }
-    };
-  }, []);
-
-  // Instant In-App Realtime Notification Listener (Sub-100ms delivery)
-  useEffect(() => {
-    if (!currentUser?.id) return;
-    let isMounted = true;
-    let channel: any = null;
-
-    import('@/lib/supabase').then(({ supabase }) => {
-      if (!isMounted) return;
-      channel = supabase.channel(`user_notifications_${currentUser.id}`)
-        .on('broadcast', { event: 'IN_APP_NOTIFICATION' }, (event) => {
-          const payload = event.payload;
-          if (!payload) return;
-          if (localStorage.getItem('next_media_notif_messages') === 'false' && payload.data?.type === 'message') {
-            return;
-          }
-          const { isChatOpen, activeChatId } = useGlobalStore.getState();
-          const senderId = payload.data?.sender_id;
-          if (payload.data?.type === 'message' && isChatOpen && activeChatId === senderId) {
-            playNotificationSound();
-            return;
-          }
-          const targetUrl = payload.data?.url || (senderId ? `/messages?user=${senderId}` : '/');
-          showInAppNotificationToast({
-            title: payload.title || 'New Notification',
-            body: payload.body || 'You received a notification',
-            avatar: payload.data?.sender_avatar,
-            url: targetUrl,
-            type: payload.data?.type,
-            senderId
-          });
-        })
-        .subscribe();
-
-      if (!isMounted && channel) {
-        supabase.removeChannel(channel);
-        channel = null;
-      }
-    });
-
-    return () => {
-      isMounted = false;
-      if (channel) {
-        import('@/lib/supabase').then(({ supabase }) => {
-          if (channel) supabase.removeChannel(channel);
-        });
-      }
-    };
-  }, [currentUser?.id]);
-
-  // Automatically reset isChatOpen if user navigates away from messages
-  useEffect(() => {
-    if (!isMessages && isChatOpen) {
-      setIsChatOpen(false);
-    }
-  }, [isMessages, isChatOpen, setIsChatOpen]);
-
-  // Hide bottom controls ONLY when inside messages AND an active conversation is open
-  const shouldHideBottomNav = isMessages && isChatOpen;
 
   const [touchStart, setTouchStart] = useState<{ x: number, y: number } | null>(null);
 
@@ -394,11 +219,11 @@ const AppLayout: React.FC = () => {
         onTouchMove={onTouchMove}
         onTouchEnd={onTouchEnd}
       >
-        {!isAuthPage && <Navbar />}
+        {currentUser && <Navbar />}
         {currentUser && <div className="hidden md:block xl:min-w-[300px] shrink-0 sticky top-14 h-[calc(100vh-3.5rem)] overflow-y-auto"><Sidebar /></div>}
         <main 
           ref={mainRef}
-          className={`w-full flex-1 flex flex-col min-w-0 ${!isAuthPage ? 'pt-14' : ''} md:pb-0 ${isMessages ? 'overflow-hidden bg-white dark:bg-black' : 'overflow-x-hidden overflow-y-auto px-0 md:p-4'} relative`}
+          className={`w-full flex-1 flex flex-col min-w-0 pt-14 md:pb-0 ${isMessages ? 'overflow-hidden bg-white dark:bg-black' : 'overflow-x-hidden overflow-y-auto px-0 md:p-4'} relative`}
         >
           {/* Pull to Refresh Indicator */}
           {(pullProgress > 0 || isRefreshing) && (
@@ -420,79 +245,42 @@ const AppLayout: React.FC = () => {
           )}
 
           <div className="flex-1 w-full flex flex-col min-h-0">
-          <ErrorBoundary>
           <Suspense fallback={
             <div className="h-full flex items-center justify-center min-h-[50vh]">
               <div className="fast-spin rounded-full h-8 w-8 border-t-2 border-b-2 border-[#1877F2]"></div>
             </div>
           }>
             <Routes>
-              {/* Public & Guest-accessible Routes */}
-              <Route path="/" element={<Feed />} />
+              <Route path="/" element={currentUser ? <Feed /> : <Navigate to="/login" />} />
               <Route path="/post/:id" element={<Feed />} />
-              <Route path="/reels" element={<Reels />} />
-              <Route path="/reels/:id" element={<Reels />} />
-              <Route path="/lab" element={<Lab />} />
-              <Route path="/features" element={<Features />} />
-              <Route path="/about" element={<Features />} />
-              <Route path="/child-safety" element={<ChildSafety />} />
-              <Route path="/profile/:username" element={<Profile />} />
-
-              {/* Auth Pages */}
               <Route path="/login" element={!currentUser ? <Login /> : <Navigate to="/" />} />
               <Route path="/register" element={!currentUser ? <Register /> : <Navigate to="/" />} />
-
-              {/* Protected Features with Guest Locked View */}
-              <Route 
-                path="/messages" 
-                element={currentUser ? <Messages /> : <GuestLockedView title="Next Messenger" description="Sign in to chat in real-time, connect with friends, and receive push notifications." />} 
-              />
-              <Route 
-                path="/messages/:id" 
-                element={currentUser ? <Messages /> : <GuestLockedView title="Next Messenger" description="Sign in to chat in real-time, connect with friends, and receive push notifications." />} 
-              />
-              <Route 
-                path="/friends" 
-                element={currentUser ? <Friends /> : <GuestLockedView title="Friends Network" description="Sign in to connect with friends, follow creators, and discover people." />} 
-              />
-              <Route 
-                path="/notifications" 
-                element={currentUser ? <Notifications /> : <GuestLockedView title="Notifications" description="Sign in to view likes, comments, and interactions on your posts." />} 
-              />
-              <Route 
-                path="/create-post" 
-                element={currentUser ? <CreatePost /> : <GuestLockedView title="Create Post" description="Sign in to publish posts, upload reels, and share your ideas." />} 
-              />
-              <Route 
-                path="/cinema" 
-                element={currentUser ? <Cinema /> : <GuestLockedView title="Next Cinema" description="Sign in to watch movies and YouTube videos together with friends." />} 
-              />
-              <Route 
-                path="/cinema/:id" 
-                element={currentUser ? <Cinema /> : <GuestLockedView title="Next Cinema" description="Sign in to watch movies and YouTube videos together with friends." />} 
-              />
-              <Route 
-                path="/meet" 
-                element={currentUser ? <Meet /> : <GuestLockedView title="Next Meet" description="Sign in to start or join voice and video meeting rooms." />} 
-              />
-              <Route 
-                path="/meet/:id" 
-                element={currentUser ? <Meet /> : <GuestLockedView title="Next Meet" description="Sign in to start or join voice and video meeting rooms." />} 
-              />
+              <Route path="/child-safety" element={<ChildSafety />} />
+              <Route path="/messages" element={currentUser ? <Messages /> : <Navigate to="/login" />} />
+              <Route path="/messages/:id" element={currentUser ? <Messages /> : <Navigate to="/login" />} />
+              <Route path="/friends" element={currentUser ? <Friends /> : <Navigate to="/login" />} />
+              <Route path="/notifications" element={currentUser ? <Notifications /> : <Navigate to="/login" />} />
+              <Route path="/profile/:username" element={currentUser ? <Profile /> : <Navigate to="/login" />} />
               <Route path="/settings" element={currentUser ? <Settings /> : <Navigate to="/login" />} />
+              <Route path="/create-post" element={currentUser ? <CreatePost /> : <Navigate to="/login" />} />
+              <Route path="/reels" element={currentUser ? <Reels /> : <Navigate to="/login" />} />
+              <Route path="/reels/:id" element={<Reels />} />
+              <Route path="/lab" element={currentUser ? <Lab /> : <Navigate to="/login" />} />
+              <Route path="/cinema" element={currentUser ? <Cinema /> : <Navigate to="/login" />} />
+              <Route path="/cinema/:id" element={currentUser ? <Cinema /> : <Navigate to="/login" />} />
+              <Route path="/meet" element={currentUser ? <Meet /> : <Navigate to="/login" />} />
+              <Route path="/meet/:id" element={currentUser ? <Meet /> : <Navigate to="/login" />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </Suspense>
-          </ErrorBoundary>
           </div>
         </main>
       </div>
-      {!isAuthPage && !shouldHideBottomNav && (
+      {currentUser && !isKeyboardOpen && (
         <div className="z-[100] relative w-full shrink-0 md:hidden">
           <BottomNav />
         </div>
       )}
-      <AuthBottomSheet />
     </div>
   );
 };
@@ -653,14 +441,6 @@ const App: React.FC = () => {
   };
 
   useEffect(() => {
-    const savedSize = (localStorage.getItem('next_media_textsize') as 'normal' | 'large' | 'extra-large') || 'normal';
-    document.documentElement.classList.remove('text-sm', 'text-base', 'text-lg');
-    if (savedSize === 'normal') document.documentElement.classList.add('text-sm');
-    else if (savedSize === 'large') document.documentElement.classList.add('text-base');
-    else if (savedSize === 'extra-large') document.documentElement.classList.add('text-lg');
-  }, []);
-
-  useEffect(() => {
     if (darkMode) {
       document.documentElement.classList.add('dark');
       localStorage.setItem('next_media_theme', 'dark');
@@ -796,79 +576,24 @@ const App: React.FC = () => {
         }
       }
 
-      // Initialize global listeners via Zustand Store after UI mounts and Dexie hydrates,
-      // with Capacitor & Browser visibility lifecycle management to prevent background battery drain / ANR.
-      let cancelled = false;
-      let unsubMessages: (() => void) | null = null;
-      let unsubNotifs: (() => void) | null = null;
-      let capAppHandle: any = null;
-
-      const startListeners = () => {
-        if (cancelled) return;
-        if (!unsubMessages) {
-          unsubMessages = useGlobalStore.getState().initMessageListener(currentUser.id);
-        }
-        if (!unsubNotifs) {
-          unsubNotifs = useGlobalStore.getState().initNotificationListener(currentUser.id);
-        }
-      };
-
-      const stopListeners = () => {
-        if (unsubMessages) {
-          try { unsubMessages(); } catch (_) {}
-          unsubMessages = null;
-        }
-        if (unsubNotifs) {
-          try { unsubNotifs(); } catch (_) {}
-          unsubNotifs = null;
-        }
-      };
-
-      const handleVisibilityChange = () => {
-        if (document.visibilityState === 'hidden') {
-          stopListeners();
-        } else if (document.visibilityState === 'visible') {
-          startListeners();
-        }
-      };
-
+      // Initialize global listeners via Zustand Store after UI mounts and Dexie hydrates
+      let unsubMessages: any;
+      let unsubNotifs: any;
+      
       localDB.open().then(() => {
-        if (cancelled) return;
-        if (document.visibilityState !== 'hidden') {
-          startListeners();
-        }
-      }).catch(console.warn);
-
-      document.addEventListener('visibilitychange', handleVisibilityChange);
-      window.addEventListener('pagehide', stopListeners);
-      window.addEventListener('pageshow', startListeners);
-
-      // Attach native Capacitor App lifecycle listener if running inside Capacitor WebView
-      const capAppPlugin = (window as any)?.Capacitor?.Plugins?.App;
-      if (capAppPlugin && typeof capAppPlugin.addListener === 'function') {
-        capAppHandle = capAppPlugin.addListener('appStateChange', (state: { isActive: boolean }) => {
-          if (state?.isActive) {
-            startListeners();
-          } else {
-            stopListeners();
-          }
-        });
-      }
+        // Adding a slight delay allows ProfileAvatar components to pull from Dexie first
+        setTimeout(() => {
+          unsubMessages = useGlobalStore.getState().initMessageListener(currentUser.id);
+          unsubNotifs = useGlobalStore.getState().initNotificationListener(currentUser.id);
+        }, 500);
+      });
 
       return () => {
-        cancelled = true;
-        document.removeEventListener('visibilitychange', handleVisibilityChange);
-        window.removeEventListener('pagehide', stopListeners);
-        window.removeEventListener('pageshow', startListeners);
-        if (capAppHandle && typeof capAppHandle.remove === 'function') {
-          capAppHandle.remove();
-        } else if (capAppHandle && typeof capAppHandle.then === 'function') {
-          capAppHandle.then((h: any) => h?.remove?.()).catch(() => {});
-        }
-        stopListeners();
+        if (unsubMessages) unsubMessages();
+        if (unsubNotifs) unsubNotifs();
       };
     }
-  }, [currentUser?.id]);
+  }, [currentUser]);
 
   useEffect(() => {
     let unmounted = false;
@@ -922,48 +647,54 @@ const App: React.FC = () => {
 
   const fetchUserProfile = async (userId: string) => {
     try {
-      // 1. Hydrate immediately from Dexie cache for 0ms startup, then sync fresh profile in background
-      let hadLocal = false;
-      const localUser = await localDB.users.get(userId).catch(() => null);
+      // 1. Strict Local-Lock Rule: Check Dexie first
+      const localUser = await localDB.users.get(userId);
       if (localUser) {
-        hadLocal = true;
-        const normalizedLocal: any = {
-          ...localUser,
-          id: localUser.id,
-          display_name: localUser.display_name || localUser.name || localUser.username || 'User',
-          avatar_url: localUser.avatar_url || localUser.avatar || '',
-        };
-        setCurrentUser(normalizedLocal);
+        console.log("Local-Lock: Loaded user from Dexie, blocking Firebase request.");
+        setCurrentUser(localUser as any);
         setLoadingAuth(false);
+        return;
       }
 
-      // 2. Stale-while-revalidate: Fetch authoritative profile from Firestore
-      let data: any = null;
-      try {
-        const userDoc = await getDoc(doc(db, 'profiles', userId));
-        if (userDoc.exists()) {
-          data = { id: userDoc.id, ...userDoc.data() };
-          delete data.password;
+      let data = null;
+      let error = null;
+      let attempts = 0;
+      
+      while (attempts < 10) {
+        try {
+          const userDoc = await getDoc(doc(db, 'profiles', userId));
+          if (userDoc.exists()) {
+             data = { id: userDoc.id, ...userDoc.data() };
+             break;
+          }
+        } catch (dbErr) {
+          console.warn("Firestore error during profile fetch (quota exceeded?):", dbErr);
+          // If we hit a quota error or network error, break the retry loop and fall back
+          break;
         }
-      } catch (dbErr) {
-        console.warn("Firestore profile sync skipped (offline/quota):", dbErr);
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        attempts++;
       }
-
+        
       if (data) {
+        // Base64 Image Storage
+        if (data.avatar_url) {
+           data.avatar_url = await getBase64Image(data.avatar_url);
+        }
+        
+        // Save to Dexie
         await localDB.users.put({
           id: data.id,
-          name: data.display_name || data.name || '',
-          display_name: data.display_name || data.name || '',
+          name: data.display_name || '',
           username: data.username || '',
-          avatar: data.avatar_url || data.avatar || '',
-          avatar_url: data.avatar_url || data.avatar || '',
-          email: data.email || '',
-          is_verified: !!data.is_verified,
-        }).catch(() => {});
+          avatar: data.avatar_url || '',
+          email: data.email || ''
+        });
 
         setCurrentUser(data as User);
         localStorage.setItem('next_media_user', JSON.stringify(data));
-      } else if (!hadLocal) {
+      } else {
+        console.warn("Profile not found or DB unreachable. Falling back to local/auth data.");
         const saved = localStorage.getItem('next_media_user');
         if (saved) {
           const parsedSaved = JSON.parse(saved);
@@ -972,6 +703,7 @@ const App: React.FC = () => {
             return;
           }
         }
+        // If no local storage matches, create a mock user from Firebase Auth
         if (auth.currentUser) {
           const emailUser = auth.currentUser.email?.split('@')[0] || userId.substring(0, 8);
           setCurrentUser({
@@ -986,6 +718,7 @@ const App: React.FC = () => {
       }
     } catch (err) {
       console.error("Failed to fetch user profile:", err);
+      // Ensure we don't block them out
       const saved = localStorage.getItem('next_media_user');
       if (saved) setCurrentUser(JSON.parse(saved));
     } finally {
@@ -1023,15 +756,12 @@ const App: React.FC = () => {
         compactFeed, setCompactFeed,
         showAllReels, setShowAllReels
       }}>
-        <ErrorBoundary>
-          <BrowserRouter>
-            <DeepLinkRouterGuard>
-              <AppLayout />
-              {nextoEnabled && <NextoRobot />}
-              <OTAUpdateBanner />
-            </DeepLinkRouterGuard>
-          </BrowserRouter>
-        </ErrorBoundary>
+        <BrowserRouter>
+          <DeepLinkRouterGuard>
+            <AppLayout />
+            {nextoEnabled && <NextoRobot />}
+          </DeepLinkRouterGuard>
+        </BrowserRouter>
       </ThemeContext.Provider>
     </AuthContext.Provider>
   );

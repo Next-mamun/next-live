@@ -29,8 +29,8 @@ export const getDynamicIceConfig = () => {
   ];
 
   return {
-    iceServers: heavyIce,
-    iceCandidatePoolSize: isIOS ? 10 : 4
+    iceServers: isIOS ? heavyIce : fastIce,
+    iceCandidatePoolSize: isIOS ? 10 : 2
   };
 };
 

@@ -1,25 +1,25 @@
 import React, { useMemo } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { Home, PlusSquare, MessageCircle, User, Users, BookOpen } from 'lucide-react';
 import { useAuth, useTheme } from '@/contexts/AuthContext';
 import { useGlobalStore } from '@/store/useGlobalStore';
 
 const BottomNav: React.FC = () => {
   const location = useLocation();
-  const navigate = useNavigate();
   const { currentUser } = useAuth();
   const { bottomBarSize, iconColor, darkMode } = useTheme();
   const isActive = (path: string) => location.pathname === path;
   
   const messages = useGlobalStore((state) => state.messages);
-  const openAuthModal = useGlobalStore((state) => state.openAuthModal);
-  
+
   const totalUnread = useMemo(() => {
     if (!currentUser) return 0;
+    const clearedAt = parseInt(localStorage.getItem('inbox_cleared_at') || '0', 10);
     const validMsgs = messages.filter(msg => {
       if (msg.is_read !== false) return false;
       if (msg.deleted_for_everyone || (msg.deleted_for || []).includes(currentUser.id)) return false;
-      return true;
+      const msgTime = typeof msg.created_at === 'string' ? new Date(msg.created_at).getTime() : msg.created_at?.toMillis ? msg.created_at.toMillis() : Date.now();
+      return msgTime > clearedAt;
     });
     
     const uniqueSenders = new Set(validMsgs.map(msg => msg.sender_id));
@@ -50,40 +50,27 @@ const BottomNav: React.FC = () => {
   return (
     <div 
       className={`w-full ${barHeightClass} bg-white/80 dark:bg-black/80 backdrop-blur-md border-t border-gray-200 dark:border-gray-800 flex items-center justify-around z-50 transition-all px-1`}
-      style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+      style={{ bottom: 'var(--keyboard-offset, 0px)', paddingBottom: 'env(safe-area-inset-bottom)' }}
     >
-      <Link to="/" className="flex flex-col items-center justify-center w-full h-full" style={{ color: isActive('/') ? activeColor : inactiveColor }}>
+      <Link to="/" className="flex flex-col items-center justify-center w-full h-full active:scale-95 transition-transform" style={{ color: isActive('/') ? activeColor : inactiveColor }}>
         <Home size={iconSize} strokeWidth={isActive('/') ? 2.5 : 2} />
         <span className="text-[10px] font-medium mt-1">Home</span>
       </Link>
       
-      <Link to="/friends" className="flex flex-col items-center justify-center w-full h-full" style={{ color: isActive('/friends') ? activeColor : inactiveColor }}>
+      <Link to="/friends" className="flex flex-col items-center justify-center w-full h-full active:scale-95 transition-transform" style={{ color: isActive('/friends') ? activeColor : inactiveColor }}>
         <Users size={iconSize} strokeWidth={isActive('/friends') ? 2.5 : 2} />
         <span className="text-[10px] font-medium mt-1">Friends</span>
       </Link>
 
-      {!currentUser ? (
-        <button
-          type="button"
-          onClick={() => navigate('/login')}
-          className="flex flex-col items-center justify-center w-full h-full"
-          style={{ color: darkMode ? '#ffffff' : '#1A2933' }}
-        >
-          <div className="p-2 rounded-xl shadow-lg hover:scale-105 transition-transform" style={{ backgroundColor: activeColor, color: 'white' }}>
-            <PlusSquare size={iconSize} />
-          </div>
-        </button>
-      ) : (
-        <Link to="/create-post" className="flex flex-col items-center justify-center w-full h-full" style={{ color: darkMode ? '#ffffff' : '#1A2933' }}>
-          <div className="p-2 rounded-xl shadow-lg hover:scale-105 transition-transform" style={{ backgroundColor: activeColor, color: 'white' }}>
-            <PlusSquare size={iconSize} />
-          </div>
-        </Link>
-      )}
+      <Link to="/create-post" className="flex flex-col items-center justify-center w-full h-full active:scale-95 transition-transform" style={{ color: darkMode ? '#ffffff' : '#1A2933' }}>
+        <div className="p-2 rounded-xl shadow-lg hover:scale-105 active:scale-90 transition-transform" style={{ backgroundColor: activeColor, color: 'white' }}>
+          <PlusSquare size={iconSize} />
+        </div>
+      </Link>
 
       <Link 
         to="/messages" 
-        className="flex flex-col items-center justify-center w-full h-full relative" 
+        className="flex flex-col items-center justify-center w-full h-full relative active:scale-95 transition-transform" 
         style={{ color: isActive('/messages') ? activeColor : inactiveColor }}
         onClick={() => {
           localStorage.setItem('inbox_cleared_at', Date.now().toString());
@@ -100,22 +87,10 @@ const BottomNav: React.FC = () => {
         <span className="text-[10px] font-medium mt-1">Inbox</span>
       </Link>
 
-      {!currentUser ? (
-        <button
-          type="button"
-          onClick={() => navigate('/login')}
-          className="flex flex-col items-center justify-center w-full h-full"
-          style={{ color: inactiveColor }}
-        >
-          <User size={iconSize} strokeWidth={2} />
-          <span className="text-[10px] font-bold mt-1 text-[#1877F2]">Log In</span>
-        </button>
-      ) : (
-        <Link to={`/profile/${currentUser?.username}`} className="flex flex-col items-center justify-center w-full h-full" style={{ color: isActive(`/profile/${currentUser?.username}`) ? activeColor : inactiveColor }}>
-          <User size={iconSize} strokeWidth={isActive(`/profile/${currentUser?.username}`) ? 2.5 : 2} />
-          <span className="text-[10px] font-medium mt-1">Profile</span>
-        </Link>
-      )}
+      <Link to={`/profile/${currentUser?.username}`} className="flex flex-col items-center justify-center w-full h-full active:scale-95 transition-transform" style={{ color: isActive(`/profile/${currentUser?.username}`) ? activeColor : inactiveColor }}>
+        <User size={iconSize} strokeWidth={isActive(`/profile/${currentUser?.username}`) ? 2.5 : 2} />
+        <span className="text-[10px] font-medium mt-1">Profile</span>
+      </Link>
     </div>
   );
 };

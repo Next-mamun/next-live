@@ -7,7 +7,6 @@ import { collection, query, where, onSnapshot, orderBy, limit, getDocs, getDoc, 
 import { toast } from 'sonner';
 import { getActiveDB, switchDB } from '@/lib/dbHelper';
 import { supabase } from '@/lib/supabase';
-import { playNotificationSound, showNotification, showInAppNotificationToast } from '@/services/notificationService';
 
 interface Post {
   id: string;
@@ -37,16 +36,7 @@ interface GlobalState {
   hasMorePosts: boolean;
   deletedPostIds: string[];
   isSupabaseActive: boolean;
-  isChatOpen: boolean;
-  activeChatId: string | null;
-  isAuthModalOpen: boolean;
-  authModalMessage: string;
-  authModalAction: (() => void) | null;
-  openAuthModal: (callback?: () => void, message?: string) => void;
-  closeAuthModal: () => void;
   triggerFirebaseFallback: () => void;
-  setIsChatOpen: (isOpen: boolean) => void;
-  setActiveChatId: (id: string | null) => void;
   
   setCurrentUser: (user: any) => void;
   setFeedPosts: (posts: Post[]) => void;
@@ -55,10 +45,6 @@ interface GlobalState {
   updatePostOptimistic: (id: string, updates: Partial<Post>) => void;
   initMessageListener: (userId: string) => () => void;
   initNotificationListener: (userId: string) => () => void;
-  markNotificationAsRead: (id: string) => Promise<void>;
-  markAllNotificationsAsRead: (userId: string) => Promise<void>;
-  deleteNotification: (id: string) => Promise<void>;
-  markChatAsRead: (partnerId: string) => Promise<void>;
   fetchHomeFeed: (loadMore?: boolean, forceRefresh?: boolean) => Promise<void>;
   clearStore: () => void;
 }
@@ -66,99 +52,6 @@ interface GlobalState {
 let messageUnsub: (() => void) | null = null;
 let notifUnsub: (() => void) | null = null;
 let initialMessageLoad = true;
-const notifiedMessageIds = new Set<string>();
-const MAX_STORE_MESSAGES = 200;
-const FEED_PAGE_SIZE = 15;
-let lastFeedDocSnapshot: any = null;
-
-const applyMessageWindow = (msgs: Message[]): Message[] => {
-  if (msgs.length <= MAX_STORE_MESSAGES) return msgs;
-  return [...msgs]
-    .sort((a, b) => {
-      const tA = new Date(a.created_at || 0).getTime() || 0;
-      const tB = new Date(b.created_at || 0).getTime() || 0;
-      return tB - tA;
-    })
-    .slice(0, MAX_STORE_MESSAGES);
-};
-
-const handleIncomingMessageNotification = async (
-  msg: any,
-  currentUserId: string,
-  stateGetter: () => GlobalState
-) => {
-  if (!msg || !msg.id || notifiedMessageIds.has(msg.id)) return;
-  if (msg.sender_id === currentUserId || msg.receiver_id !== currentUserId) return;
-  if (msg.is_read) return;
-
-  try {
-    if (localStorage.getItem('next_media_notif_messages') === 'false') return;
-    if (localStorage.getItem(`muted_${msg.sender_id}`) === 'true') return;
-  } catch (_) {}
-
-  const msgTime = msg.created_at ? new Date(msg.created_at).getTime() : Date.now();
-  if (Math.abs(Date.now() - msgTime) > 15 * 60 * 1000) return;
-
-  notifiedMessageIds.add(msg.id);
-  if (notifiedMessageIds.size > 200) {
-    const firstKey = notifiedMessageIds.values().next().value;
-    if (firstKey) notifiedMessageIds.delete(firstKey);
-  }
-
-  const { isChatOpen, activeChatId } = stateGetter();
-  if (isChatOpen && activeChatId === msg.sender_id) {
-    playNotificationSound();
-    return;
-  }
-
-  let senderName = msg.sender_name;
-  let senderUsername = msg.sender_username;
-  let senderAvatar = msg.sender_avatar;
-
-  if (!senderName) {
-    try {
-      const { localDB } = await import('@/lib/dexie');
-      const cached = await localDB.users.get(msg.sender_id);
-      if (cached) {
-        senderName = cached.display_name || cached.name || (cached.username ? `@${cached.username}` : 'User');
-        senderUsername = cached.username;
-        senderAvatar = cached.avatar_url || cached.avatar;
-      } else {
-        const snap = await getDoc(doc(db, 'profiles', msg.sender_id));
-        if (snap.exists()) {
-          const p = snap.data();
-          senderName = p.display_name || p.name || (p.username ? `@${p.username}` : 'User');
-          senderUsername = p.username;
-          senderAvatar = p.avatar_url;
-          localDB.users.put({ id: snap.id, username: p.username || '', display_name: senderName, avatar_url: p.avatar_url }).catch(() => {});
-        }
-      }
-    } catch (e) {}
-  }
-
-  senderName = senderName || 'User';
-  const usernameTag = (senderUsername && senderUsername !== msg.sender_id) ? ` (@${senderUsername})` : '';
-  const title = `${senderName}${usernameTag}`;
-  const body = msg.content || (msg.media_type ? `Sent a ${msg.media_type}` : 'Sent a message');
-  const targetUrl = `/messages?user=${msg.sender_id}`;
-
-  playNotificationSound();
-
-  showNotification(title, {
-    body,
-    icon: senderAvatar || '/favicon.ico',
-    data: { url: targetUrl, type: 'message', sender_id: msg.sender_id }
-  });
-
-  showInAppNotificationToast({
-    title,
-    body,
-    avatar: senderAvatar,
-    url: targetUrl,
-    type: 'message',
-    senderId: msg.sender_id
-  });
-};
 
 export const useGlobalStore = create<GlobalState>()(
   persist(
@@ -175,22 +68,6 @@ export const useGlobalStore = create<GlobalState>()(
       hasMorePosts: true,
       deletedPostIds: [],
       isSupabaseActive: true,
-      isChatOpen: false,
-      activeChatId: null,
-      isAuthModalOpen: false,
-      authModalMessage: 'Join Next to like, comment and interact',
-      authModalAction: null,
-      openAuthModal: (callback?: () => void, message?: string) => set({
-        isAuthModalOpen: true,
-        authModalAction: callback || null,
-        authModalMessage: message || 'Join Next to like, comment and interact'
-      }),
-      closeAuthModal: () => set({
-        isAuthModalOpen: false,
-        authModalAction: null
-      }),
-      setIsChatOpen: (isOpen: boolean) => set({ isChatOpen: isOpen }),
-      setActiveChatId: (id: string | null) => set({ activeChatId: id }),
 
       triggerFirebaseFallback: () => {
         if (get().isSupabaseActive) {
@@ -270,41 +147,65 @@ export const useGlobalStore = create<GlobalState>()(
           };
 
           const fetchFromFirebase = async () => {
-             if (!loadMore || forceRefresh) {
-               lastFeedDocSnapshot = null;
+             // Zero-read hydration from Dexie
+             if (!loadMore) {
+                const localPosts = await localDB.posts.orderBy('created_at').reverse().limit(50).toArray();
+                if (localPosts.length > 0) {
+                   set({ feedPosts: localPosts as any, postsLoading: false });
+                   // Delta sync
+                   const latestTime = localPosts[0].created_at;
+                   const qNew = query(collection(db, 'posts'), where('created_at', '>', latestTime), orderBy('created_at', 'desc'), limit(15));
+                   try {
+                     const snapNew = await getDocs(qNew);
+                     if (!snapNew.empty) {
+                        const newDocs = snapNew.docs.map(d => ({ id: d.id, ...d.data() }));
+                        fetchedDocs = newDocs; 
+                     }
+                   } catch(e) { /* ignore index err for delta */ }
+                   if (fetchedDocs.length === 0) return; // No new docs, save reads!
+                }
              }
 
-             // Instant hydration from Dexie for fast UI
-             if (!loadMore && !forceRefresh) {
-                try {
-                  const localPosts = await localDB.posts.orderBy('created_at').reverse().limit(FEED_PAGE_SIZE * 2).toArray();
-                  if (localPosts.length > 0) {
-                     set({ feedPosts: localPosts as any, postsLoading: false });
-                  }
-                } catch (dexErr) {}
-             }
-
-             // Cursor-based pagination (prevents unbounded 150-doc reads per refresh)
-             let snap;
-             try {
-               const constraints: any[] = [orderBy('created_at', 'desc'), limit(FEED_PAGE_SIZE)];
-               if (loadMore && lastFeedDocSnapshot) {
-                 constraints.push(startAfter(lastFeedDocSnapshot));
+             let q = query(collection(db, 'posts'), orderBy('created_at', 'desc'), limit(20));
+             if (loadMore && feedPosts.length > 0) {
+               const lastPost = feedPosts[feedPosts.length - 1];
+               if (lastPost.created_at) {
+                 q = query(collection(db, 'posts'), orderBy('created_at', 'desc'), limit(20), startAfter(lastPost.created_at));
                }
-               const q = query(collection(db, 'posts'), ...constraints);
-               snap = await getDocs(q);
-             } catch (e: any) {
-               console.warn("Ordered posts query fallback:", e);
-               const fallbackQ = query(collection(db, 'posts'), limit(FEED_PAGE_SIZE));
-               snap = await getDocs(fallbackQ);
              }
-
-             if (snap && snap.docs.length > 0) {
-               lastFeedDocSnapshot = snap.docs[snap.docs.length - 1];
+             
+             if (fetchedDocs.length === 0) { // If delta sync didn't already populate it
+               let snap;
+               try {
+                 snap = await getDocs(q);
+               } catch (e: any) {
+                 if (e.message && e.message.includes('index')) {
+                   console.warn("Index missing for posts, falling back to in-memory sort...");
+                   const fallbackQ = query(collection(db, 'posts'), limit(20));
+                   snap = await getDocs(fallbackQ);
+                   const allDocs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                   allDocs.sort((a: any, b: any) => {
+                     const timeA = typeof a.created_at === 'string' ? new Date(a.created_at).getTime() : (a.created_at?.toMillis ? a.created_at.toMillis() : 0);
+                     const timeB = typeof b.created_at === 'string' ? new Date(b.created_at).getTime() : (b.created_at?.toMillis ? b.created_at.toMillis() : 0);
+                     return timeB - timeA;
+                   });
+                   if (loadMore && feedPosts.length > 0) {
+                     const lastPost = feedPosts[feedPosts.length - 1];
+                     const lastTime = typeof lastPost.created_at === 'string' ? new Date(lastPost.created_at).getTime() : (lastPost.created_at?.toMillis ? lastPost.created_at.toMillis() : 0);
+                     fetchedDocs = allDocs.filter(d => {
+                       const t = typeof d.created_at === 'string' ? new Date(d.created_at).getTime() : (d.created_at?.toMillis ? d.created_at.toMillis() : 0);
+                       return t < lastTime;
+                     }).slice(0, 20);
+                   } else {
+                     fetchedDocs = allDocs.slice(0, 20);
+                   }
+                   return;
+                 } else {
+                   throw e;
+                 }
+               }
+               fetchedDocs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
              }
-
-             const rawDocs = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-             fetchedDocs = rawDocs;
           };
 
           const fetchFromSupabase = async () => {
@@ -408,17 +309,18 @@ export const useGlobalStore = create<GlobalState>()(
                    if (idsToRemove.length > 0) await localDB.feed_videos.bulkDelete(idsToRemove);
                  }
                  
-                 // Full content caching for main feed with LRU cap (max 100)
+                 // Full content caching for main feed
                  const offlinePosts = populatedPosts.map(p => ({
                    ...p,
                    created_at: typeof p.created_at === 'string' ? p.created_at : (p.created_at?.toDate ? p.created_at.toDate().toISOString() : new Date().toISOString())
                  }));
                  await localDB.posts.bulkPut(offlinePosts as any);
                  const totalPosts = await localDB.posts.count();
-                 if (totalPosts > 100) {
-                   const oldestPosts = await localDB.posts.orderBy('created_at').limit(totalPosts - 100).toArray();
-                   const oldIds = oldestPosts.map(item => item.id).filter(Boolean);
-                   if (oldIds.length > 0) await localDB.posts.bulkDelete(oldIds);
+                 if (totalPosts > 50) {
+                   const allPosts = await localDB.posts.orderBy('created_at').toArray();
+                   const toRemovePosts = allPosts.slice(0, totalPosts - 50);
+                   const idsToRemovePosts = toRemovePosts.map((item: any) => item.id).filter(Boolean);
+                   if (idsToRemovePosts.length > 0) await localDB.posts.bulkDelete(idsToRemovePosts);
                  }
                });
              } catch (e) {
@@ -426,17 +328,12 @@ export const useGlobalStore = create<GlobalState>()(
              }
           }
           
-          set((state) => {
-            const nextPosts = loadMore
-              ? [...state.feedPosts, ...populatedPosts.filter(p => !state.feedPosts.some(existing => existing.id === p.id))]
-              : populatedPosts;
-            return { 
-              feedPosts: nextPosts, 
-              lastFeedFetch: Date.now(), 
-              hasMorePosts: fetchedDocs.length >= FEED_PAGE_SIZE,
-              postsLoading: false
-            };
-          });
+          set((state) => ({ 
+            feedPosts: loadMore ? [...state.feedPosts, ...populatedPosts] : populatedPosts, 
+            lastFeedFetch: Date.now(),
+            hasMorePosts: populatedPosts.length === 100,
+            postsLoading: false
+          }));
         } catch (error: any) {
           console.error("Error fetching home feed:", error);
           set({ postsLoading: false, postsError: error });
@@ -446,24 +343,17 @@ export const useGlobalStore = create<GlobalState>()(
       initMessageListener: (userId: string) => {
         if (messageUnsub) return messageUnsub;
         initialMessageLoad = true;
-        let isCancelled = false;
         
         // 1. Check local Dexie first for instant load
         localDB.messages.count().then(async count => {
-          if (isCancelled) return;
           if (count > 0) {
             const localMsgs = await localDB.messages.toArray();
-            if (isCancelled) return;
-            const windowed = applyMessageWindow(localMsgs as Message[]);
-            const unread = windowed.filter(m => m.is_read === false && m.receiver_id === userId).length;
-            set({ messages: windowed, unreadMessagesCount: unread });
+            const unread = localMsgs.filter(m => m.is_read === false).length;
+            set({ messages: localMsgs, unreadMessagesCount: unread });
           }
 
-          // 2. Fetch initial messages from Supabase and Firebase
+          // 2. Fetch initial messages from Supabase or Firebase based on failover state
           const fetchInitialMessages = async () => {
-            if (isCancelled) return;
-            let fetchedMsgs: any[] = [];
-
             if (get().isSupabaseActive) {
               try {
                 const { data: supaMsgs, error: supaErr } = await supabase
@@ -473,82 +363,43 @@ export const useGlobalStore = create<GlobalState>()(
                   .order('created_at', { ascending: false })
                   .limit(50);
   
-                if (!supaErr && supaMsgs) {
-                  fetchedMsgs = supaMsgs.map(m => ({
+                if (supaErr) throw supaErr;
+                
+                if (supaMsgs) {
+                  const formatted = supaMsgs.map(m => ({
                     ...m,
                     content: m.content || m.text
                   }));
+                  const unread = formatted.filter(m => m.is_read === false && m.receiver_id === userId).length;
+                  set({ messages: formatted, unreadMessagesCount: unread });
+                  try {
+                    localDB.messages.bulkPut(formatted as any[]);
+                  } catch (e) {}
                 }
               } catch (err) {
                 console.warn("Supabase initial messages fetch error:", err);
+                // get().triggerFirebaseFallback();
               }
-            }
-
-            // Also fallback/augment with Firebase if needed
-            if (fetchedMsgs.length === 0) {
-              try {
-                const qFb = query(
-                  collection(db, 'messages'),
-                  where('receiver_id', '==', userId),
-                  limit(50)
-                );
-                const snap = await getDocs(qFb);
-                fetchedMsgs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-              } catch (e) {
-                console.warn("Firebase initial messages fetch error:", e);
-              }
-            }
-
-            if (!isCancelled && fetchedMsgs.length > 0) {
-              const windowed = applyMessageWindow(fetchedMsgs as Message[]);
-              const unread = windowed.filter(m => m.is_read === false && m.receiver_id === userId).length;
-              set({ messages: windowed, unreadMessagesCount: unread });
-              try {
-                localDB.messages.bulkPut(fetchedMsgs as any[]);
-              } catch (e) {}
             }
           };
 
           fetchInitialMessages().then(() => {
-            initialMessageLoad = false;
-            const unsubs: Array<() => void> = [];
-
-            // 3. Setup Listener: Supabase Realtime
+            // 3. Setup Listener: Supabase Realtime OR Firebase onSnapshot
             if (get().isSupabaseActive) {
               const globalChannel = supabase.channel(`global-user-messages:${userId}`)
                 .on(
                   'postgres_changes',
                   {
-                    event: '*',
+                    event: 'INSERT',
                     schema: 'public',
                     table: 'messages',
                   },
                   async (payload: any) => {
-                    if (payload.eventType === 'DELETE') {
-                      const deletedId = payload.old?.id;
-                      if (!deletedId) return;
-                      set((state) => {
-                        const updated = state.messages.filter(m => m.id !== deletedId);
-                        const unread = updated.filter(m => m.is_read === false && m.receiver_id === userId).length;
-                        return { messages: updated, unreadMessagesCount: unread };
-                      });
-                      try { localDB.messages.delete(deletedId); } catch (_) {}
-                      return;
-                    }
-
+                    console.log('🌐 [Global Store Realtime] New Message Inserted:', payload.new);
                     const data = payload.new;
                     if (!data) return;
                     if (data.sender_id !== userId && data.receiver_id !== userId) return;
-
-                    if (data.deleted_for_everyone || (data.deleted_for || []).includes(userId)) {
-                      set((state) => {
-                        const updated = state.messages.filter(m => m.id !== data.id);
-                        const unread = updated.filter(m => m.is_read === false && m.receiver_id === userId).length;
-                        return { messages: updated, unreadMessagesCount: unread };
-                      });
-                      try { localDB.messages.delete(data.id); } catch (_) {}
-                      return;
-                    }
+                    if (data.deleted_for_everyone || (data.deleted_for || []).includes(userId)) return;
   
                     const formattedMsg = {
                       id: data.id,
@@ -558,118 +409,102 @@ export const useGlobalStore = create<GlobalState>()(
   
                     set((state) => {
                       const exists = state.messages.some(m => m.id === formattedMsg.id);
-                      const updated = applyMessageWindow(
-                        exists ? state.messages.map(m => m.id === formattedMsg.id ? { ...m, ...formattedMsg } : m) : [formattedMsg, ...state.messages]
-                      );
+                      const updated = exists ? state.messages.map(m => m.id === formattedMsg.id ? formattedMsg : m) : [formattedMsg, ...state.messages];
                       const unread = updated.filter(m => m.is_read === false && m.receiver_id === userId).length;
                       return { messages: updated, unreadMessagesCount: unread };
                     });
-
-                    // Trigger instant notification only on newly inserted incoming messages
-                    if (payload.eventType === 'INSERT' && !initialMessageLoad && data.sender_id !== userId && data.receiver_id === userId) {
-                      handleIncomingMessageNotification(formattedMsg, userId, get);
-                    }
   
                     try {
                       localDB.messages.put(formattedMsg as any);
-                      // If we receive a new message, un-hide the chat if it was deleted
-                      const contactId = formattedMsg.sender_id === userId ? formattedMsg.receiver_id : formattedMsg.sender_id;
-                      if (contactId) {
-                        const deletedKey = 'deleted_chats_' + userId;
-                        const deletedIds = JSON.parse(localStorage.getItem(deletedKey) || '[]');
-                        if (deletedIds.includes(contactId)) {
-                          const newIds = deletedIds.filter((id: string) => id !== contactId);
-                          localStorage.setItem(deletedKey, JSON.stringify(newIds));
-                          window.dispatchEvent(new Event('chat_undeleted'));
+                    } catch (e) {}
+  
+                    // Notify if receiver is current user and not on /messages
+                    if (data.receiver_id === userId) {
+                      const isAtMessages = window.location.pathname.startsWith('/messages');
+                      if (!isAtMessages) {
+                        let senderName = 'Someone';
+                        try {
+                          const cachedUser = await localDB.users.get(data.sender_id);
+                          if (cachedUser) {
+                            senderName = cachedUser.display_name || cachedUser.name || 'Someone';
+                          } else {
+                            const senderDoc = await getDoc(doc(db, 'profiles', data.sender_id));
+                            if (senderDoc.exists()) {
+                              senderName = senderDoc.data()?.display_name || senderDoc.data()?.name || 'Someone';
+                            }
+                          }
+                        } catch (e) {}
+  
+                        let messageContent = data.text || data.content || 'Sent a message';
+                        if (typeof messageContent === 'string' && messageContent.includes('"JSON_PAYLOAD"')) {
+                          try {
+                            const obj = JSON.parse(messageContent);
+                            messageContent = obj.text || (data.media_url ? 'Sent an attachment' : 'New message');
+                          } catch (e) {}
+                        }
+  
+                        const isMuted = localStorage.getItem(`muted_${data.sender_id}`) === 'true';
+                        if (!isMuted) {
+                          if (localStorage.getItem('next_media_sound') === 'true') {
+                            try {
+                              const AudioContext = window.AudioContext || (window as any).webkitAudioContext;
+                              const ctx = new AudioContext();
+                              const osc = ctx.createOscillator();
+                              const gain = ctx.createGain();
+                              osc.connect(gain);
+                              gain.connect(ctx.destination);
+                              osc.type = 'sine';
+                              osc.frequency.setValueAtTime(800, ctx.currentTime);
+                              gain.gain.setValueAtTime(0.1, ctx.currentTime);
+                              osc.start();
+                              gain.gain.exponentialRampToValueAtTime(0.00001, ctx.currentTime + 0.3);
+                              osc.stop(ctx.currentTime + 0.3);
+                            } catch (e) {}
+                          }
+  
+                          toast(`New message from ${senderName}`, {
+                            description: messageContent,
+                            id: 'message-' + data.sender_id
+                          });
                         }
                       }
-                    } catch (e) {}
+                    }
                   }
                 )
-                .subscribe();
-
-              unsubs.push(() => {
+                .subscribe((status: string, err: any) => {
+                  console.log(`🔌 [Global Store Realtime Channel Status]: ${status}`, err || '');
+                  // Supabase auto-reconnects on TIMED_OUT or CHANNEL_ERROR.
+                });
+  
+              messageUnsub = () => {
                 supabase.removeChannel(globalChannel);
-              });
+              };
             }
             
-            // 4. Setup Listener: Firebase Firestore onSnapshot (guaranteed delivery)
-            try {
+            if (!get().isSupabaseActive) {
               const qMessages = query(
                 collection(db, 'messages'), 
-                where('receiver_id', '==', userId),
+                or(where('sender_id', '==', userId), where('receiver_id', '==', userId)),
+                orderBy('created_at', 'desc'),
                 limit(50)
               );
               
-              const fbUnsub = onSnapshot(qMessages, async (snapshot) => {
+              messageUnsub = onSnapshot(qMessages, async (snapshot) => {
                 const msgs = snapshot.docs.map(document => ({ id: document.id, ...document.data() })) as Message[];
                 const unread = msgs.filter(m => m.is_read === false && m.receiver_id === userId).length;
-                
-                set((state) => {
-                  const map = new Map<string, any>();
-                  state.messages.forEach(m => map.set(m.id, m));
-                  msgs.forEach(m => map.set(m.id, { ...map.get(m.id), ...m }));
-                  const merged = applyMessageWindow(Array.from(map.values()));
-                  return { messages: merged, unreadMessagesCount: unread };
-                });
-
-                if (!initialMessageLoad) {
-                  snapshot.docChanges().forEach((change) => {
-                    if (change.type === 'added') {
-                      const msgData = { id: change.doc.id, ...change.doc.data() } as any;
-                      if (msgData.sender_id !== userId && msgData.receiver_id === userId && !msgData.is_read) {
-                        handleIncomingMessageNotification(msgData, userId, get);
-                      }
-                    }
-                  });
-                }
+                set({ messages: msgs, unreadMessagesCount: unread });
                 
                 if (msgs.length > 0) {
                   try {
                     localDB.messages.bulkPut(msgs as any[]);
-                    // Un-hide chats for new messages
-                    msgs.forEach(msg => {
-                      const contactId = msg.sender_id === userId ? msg.receiver_id : msg.sender_id;
-                      if (contactId) {
-                        const deletedKey = 'deleted_chats_' + userId;
-                        const deletedIds = JSON.parse(localStorage.getItem(deletedKey) || '[]');
-                        if (deletedIds.includes(contactId)) {
-                          const newIds = deletedIds.filter((id: string) => id !== contactId);
-                          localStorage.setItem(deletedKey, JSON.stringify(newIds));
-                          window.dispatchEvent(new Event('chat_undeleted'));
-                        }
-                      }
-                    });
-                  } catch (e) {}
+                  } catch (e) { console.warn("Dexie save error:", e); }
                 }
-              }, (err) => {
-                console.warn("Global message listener snapshot warning:", err);
               });
-
-              unsubs.push(fbUnsub);
-            } catch (fbErr) {
-              console.warn("Firebase global message listener setup error:", fbErr);
             }
-
-            if (isCancelled) {
-              unsubs.forEach(u => {
-                try { u(); } catch (e) {}
-              });
-              return;
-            }
-
-            messageUnsub = () => {
-              isCancelled = true;
-              unsubs.forEach(u => {
-                try { u(); } catch (e) {}
-              });
-              messageUnsub = null;
-            };
           });
         });
 
         return () => {
-          isCancelled = true;
           if (messageUnsub) {
             messageUnsub();
             messageUnsub = null;
@@ -680,102 +515,16 @@ export const useGlobalStore = create<GlobalState>()(
       initNotificationListener: (userId: string) => {
         if (notifUnsub) return notifUnsub;
 
-        // Query notifications by user_id without composite index requirements
         const qNotifs = query(
           collection(db, 'notifications'),
           where('user_id', '==', userId),
-          limit(50)
+          orderBy('created_at', 'desc')
         );
 
-        let initialNotifLoad = true;
         notifUnsub = onSnapshot(qNotifs, (snapshot) => {
-          const rawDocs = snapshot.docs.map(document => ({ id: document.id, ...document.data() })) as Notification[];
-          const notifs = rawDocs.sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
+          const notifs = snapshot.docs.map(document => ({ id: document.id, ...document.data() })) as Notification[];
           const unread = notifs.filter(n => n.is_read === false).length;
           set({ notifications: notifs, unreadNotificationsCount: unread });
-
-          if (initialNotifLoad) {
-            initialNotifLoad = false;
-            return;
-          }
-
-          snapshot.docChanges().forEach(async (change) => {
-            if (change.type === 'added') {
-              const n = change.doc.data() as any;
-              if (n.is_read) return;
-
-              const notifTime = n.created_at ? new Date(n.created_at).getTime() : Date.now();
-              if (Math.abs(Date.now() - notifTime) > 15 * 60 * 1000) return;
-
-              let senderName = n.sender_name;
-              let senderUsername = n.sender_username;
-              let senderAvatar = n.sender_avatar;
-
-              if (!senderName && n.sender_id) {
-                try {
-                  const pDoc = await getDoc(doc(db, 'profiles', n.sender_id));
-                  if (pDoc.exists()) {
-                    const pData = pDoc.data();
-                    senderName = pData.display_name || pData.name || (pData.username ? `@${pData.username}` : 'User');
-                    senderUsername = pData.username;
-                    senderAvatar = pData.avatar_url;
-                  }
-                } catch (e) {}
-              }
-
-              senderName = senderName || 'User';
-              const usernameTag = (senderUsername && senderUsername !== n.sender_id) ? ` (@${senderUsername})` : '';
-              let title = `${senderName}${usernameTag}`;
-              let body = 'interacted with you';
-              let targetUrl = '/';
-
-              if (n.type === 'message') {
-                body = n.content || (n.media_type ? `Sent a ${n.media_type}` : 'Sent you a message');
-                targetUrl = `/messages?user=${n.sender_id}`;
-              } else if (n.type === 'like') {
-                body = 'liked your post';
-                targetUrl = n.post_id ? `/post/${n.post_id}` : '/';
-              } else if (n.type === 'comment') {
-                body = n.content ? `commented: "${n.content.slice(0, 35)}..."` : 'commented on your post';
-                targetUrl = n.post_id ? `/post/${n.post_id}` : '/';
-              } else if (n.type === 'friend_request') {
-                body = 'sent you a friend request';
-                targetUrl = '/friends';
-              } else if (n.type === 'friend_accept') {
-                body = 'accepted your friend request';
-                targetUrl = '/friends';
-              }
-
-              try {
-                if (n.type === 'message' && localStorage.getItem('next_media_notif_messages') === 'false') return;
-                if (n.sender_id && localStorage.getItem(`muted_${n.sender_id}`) === 'true') return;
-              } catch (_) {}
-
-              // Only show if user isn't actively chatting with this user right now
-              const { isChatOpen, activeChatId } = get();
-              if (n.type === 'message' && isChatOpen && activeChatId === n.sender_id) {
-                playNotificationSound();
-                return;
-              }
-
-              playNotificationSound();
-
-              showNotification(title, {
-                body,
-                icon: senderAvatar || '/favicon.ico',
-                data: { url: targetUrl, type: n.type, sender_id: n.sender_id }
-              });
-
-              showInAppNotificationToast({
-                title,
-                body,
-                avatar: senderAvatar,
-                url: targetUrl,
-                type: n.type,
-                senderId: n.sender_id
-              });
-            }
-          });
         }, (error) => {
           console.warn("Notifications snapshot listener error (handled):", error?.message || error);
         });
@@ -807,138 +556,9 @@ export const useGlobalStore = create<GlobalState>()(
         });
 
         return () => {
-          if (notifUnsub) {
-            notifUnsub();
-            notifUnsub = null;
-          }
-          if (deletedUnsub) {
-            deletedUnsub();
-          }
+          if (notifUnsub) notifUnsub();
+          if (deletedUnsub) deletedUnsub();
         };
-      },
-
-      markNotificationAsRead: async (notifId: string) => {
-        if (!notifId) return;
-        // 1. Optimistic instant local update
-        set((state) => {
-          const updated = state.notifications.map((n) =>
-            n.id === notifId ? { ...n, is_read: true, is_seen: true } : n
-          );
-          const unread = updated.filter((n) => n.is_read === false).length;
-          return { notifications: updated, unreadNotificationsCount: unread };
-        });
-
-        // 2. Database update
-        try {
-          const { db } = await import('@/lib/firebase');
-          const { doc, updateDoc } = await import('firebase/firestore');
-          await updateDoc(doc(db, 'notifications', notifId), { is_read: true, is_seen: true });
-        } catch (err) {
-          console.warn('markNotificationAsRead error:', err);
-        }
-      },
-
-      markAllNotificationsAsRead: async (userId: string) => {
-        if (!userId) return;
-        // 1. Optimistic instant local update
-        set((state) => ({
-          notifications: state.notifications.map((n) => ({ ...n, is_read: true, is_seen: true })),
-          unreadNotificationsCount: 0
-        }));
-
-        // 2. Batch database update
-        try {
-          const { db } = await import('@/lib/firebase');
-          const { collection, query, where, getDocs, updateDoc, doc } = await import('firebase/firestore');
-          const qNotifs = query(collection(db, 'notifications'), where('user_id', '==', userId), where('is_read', '==', false));
-          const snap = await getDocs(qNotifs);
-          if (!snap.empty) {
-            await Promise.all(snap.docs.map((d) => updateDoc(doc(db, 'notifications', d.id), { is_read: true, is_seen: true }).catch(() => {})));
-          }
-        } catch (err) {
-          console.warn('markAllNotificationsAsRead error:', err);
-        }
-      },
-
-      deleteNotification: async (notifId: string) => {
-        if (!notifId) return;
-        // 1. Optimistic remove
-        set((state) => {
-          const filtered = state.notifications.filter((n) => n.id !== notifId);
-          const unread = filtered.filter((n) => n.is_read === false).length;
-          return { notifications: filtered, unreadNotificationsCount: unread };
-        });
-
-        // 2. DB delete
-        try {
-          const { db } = await import('@/lib/firebase');
-          const { doc, deleteDoc } = await import('firebase/firestore');
-          await deleteDoc(doc(db, 'notifications', notifId));
-        } catch (err) {
-          console.warn('deleteNotification error:', err);
-        }
-      },
-
-      markChatAsRead: async (partnerId: string) => {
-        const currentUserId = get().currentUser?.id;
-        if (!currentUserId || !partnerId) return;
-
-        // 1. Optimistic update messages in store
-        set((state) => {
-          const updated = state.messages.map((m) =>
-            m.sender_id === partnerId && m.receiver_id === currentUserId && !m.is_read
-              ? { ...m, is_read: true }
-              : m
-          );
-          const unread = updated.filter((m) => m.is_read === false && m.receiver_id === currentUserId).length;
-          return { messages: updated, unreadMessagesCount: unread };
-        });
-
-        // 2. Clear client-side unread map in localStorage
-        try {
-          const key = 'unread_counts_' + currentUserId;
-          const existing = JSON.parse(localStorage.getItem(key) || '{}');
-          if (existing[partnerId]) {
-            delete existing[partnerId];
-            localStorage.setItem(key, JSON.stringify(existing));
-          }
-        } catch (_) {}
-
-        // 3. Update Dexie
-        try {
-          const { localDB } = await import('@/lib/dexie');
-          await localDB.messages
-            .where('sender_id').equals(partnerId)
-            .and(m => m.receiver_id === currentUserId && !m.is_read)
-            .modify({ is_read: true });
-        } catch (_) {}
-
-        // 4. Remote DB batch update (Firestore & Supabase)
-        if (get().isSupabaseActive) {
-          Promise.resolve(
-            supabase
-              .from('messages')
-              .update({ is_read: true })
-              .eq('sender_id', partnerId)
-              .eq('receiver_id', currentUserId)
-              .eq('is_read', false)
-          ).catch(() => {});
-        }
-        try {
-          const { db } = await import('@/lib/firebase');
-          const { collection, query, where, getDocs, updateDoc, doc, limit } = await import('firebase/firestore');
-          const q = query(
-            collection(db, 'messages'),
-            where('sender_id', '==', partnerId),
-            where('receiver_id', '==', currentUserId),
-            where('is_read', '==', false),
-            limit(50)
-          );
-          const snap = await getDocs(q);
-          if (!snap.empty) {
-            await Promise.all(snap.docs.map((d) => updateDoc(doc(db, 'messages', d.id), { is_read: true }).catch(() => {})));
-          }
-        } catch (_) {}
       },
 
       clearStore: () => {
@@ -946,7 +566,6 @@ export const useGlobalStore = create<GlobalState>()(
         if (notifUnsub) notifUnsub();
         messageUnsub = null;
         notifUnsub = null;
-        lastFeedDocSnapshot = null;
         set({
           currentUser: null,
           feedPosts: [],
@@ -954,8 +573,7 @@ export const useGlobalStore = create<GlobalState>()(
           messages: [],
           unreadMessagesCount: 0,
           unreadNotificationsCount: 0,
-          lastFeedFetch: null,
-          hasMorePosts: true
+          lastFeedFetch: null
         });
       }
     }),

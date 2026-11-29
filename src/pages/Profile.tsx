@@ -13,7 +13,6 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useUpload } from '@/contexts/UploadContext';
 import { useGlobalStore } from '@/store/useGlobalStore';
 import { toast } from 'sonner';
-import { useContentFilter } from '@/hooks/useContentFilter';
 
 import PostCard from '@/components/PostCard';
 
@@ -21,7 +20,6 @@ const Profile: React.FC = () => {
   const { username } = useParams();
   const { currentUser, setCurrentUser } = useAuth();
   const { addUpload } = useUpload();
-  const { scanFile } = useContentFilter();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [isEditing, setIsEditing] = useState(false);
@@ -30,7 +28,6 @@ const Profile: React.FC = () => {
   const [showPhotoModal, setShowPhotoModal] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error', msg: string } | null>(null);
   const deletedPostIds = useGlobalStore(state => state.deletedPostIds || []);
-  const openAuthModal = useGlobalStore(state => state.openAuthModal);
   const viewedPostsRef = useRef<Set<string>>(new Set());
   const observer = useRef<IntersectionObserver | null>(null);
 
@@ -232,14 +229,7 @@ const Profile: React.FC = () => {
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>, type: 'avatar' | 'cover') => {
     const file = e.target.files?.[0];
-    const inputEl = e.target;
     if (file) {
-      // Ultra-strict AI Content Scanning for Profile Images
-      const isSafe = await scanFile(file, inputEl);
-      if (!isSafe) {
-        return;
-      }
-
       addUpload(file, 'profile', {
         userId: currentUser?.id,
         payload: type === 'avatar' ? { avatar_url: '' } : { cover_url: '' }, // URL will be added by UploadContext
@@ -263,131 +253,57 @@ const Profile: React.FC = () => {
   };
 
   const handleSendRequest = async () => {
-    if (!currentUser) {
-      openAuthModal(() => handleSendRequest(), 'Sign in to send friend requests');
-      return;
-    }
     if (!friendship) {
-      try {
-        await addDoc(collection(db, 'friendships'), {
-          sender_id: currentUser?.id,
-          receiver_id: profile.id,
-          status: 'pending',
-          created_at: new Date().toISOString()
-        });
-        await addDoc(collection(db, 'notifications'), {
-          user_id: profile.id,
-          sender_id: currentUser?.id,
-          sender_name: currentUser?.display_name || currentUser?.username || 'Someone',
-          sender_avatar: currentUser?.avatar_url || '',
-          type: 'friend_request',
-          created_at: new Date().toISOString(),
-          is_read: false
-        });
-        queryClient.invalidateQueries({ queryKey: ['friendship', currentUser?.id, profile?.id] });
-        setFeedback({ type: 'success', msg: 'Friend request sent!' });
-      } catch (e) {
-        setFeedback({ type: 'error', msg: 'Failed to send friend request.' });
-      }
+        try {
+            await addDoc(collection(db, 'friendships'), { sender_id: currentUser?.id, receiver_id: profile.id, status: 'pending', created_at: new Date().toISOString() });
+            await addDoc(collection(db, 'notifications'), {
+              user_id: profile.id,
+              sender_id: currentUser?.id,
+              type: 'friend_request',
+              created_at: new Date().toISOString(),
+              is_read: false
+            });
+            queryClient.invalidateQueries({ queryKey: ['friendship', currentUser?.id, profile?.id] });
+            setFeedback({ type: 'success', msg: 'Friend request sent successfully!' });
+        } catch(e) {
+            setFeedback({ type: 'error', msg: 'Failed to send friend request.' });
+        }
     } else if (friendship.status === 'pending') {
-      if (friendship.receiver_id === currentUser.id) {
         try {
-          await updateDoc(doc(db, 'friendships', friendship.id), { status: 'accepted' });
-          await addDoc(collection(db, 'notifications'), {
-            user_id: profile.id,
-            sender_id: currentUser?.id,
-            sender_name: currentUser?.display_name || currentUser?.username || 'Someone',
-            sender_avatar: currentUser?.avatar_url || '',
-            type: 'friend_accept',
-            created_at: new Date().toISOString(),
-            is_read: false
-          });
-          queryClient.invalidateQueries({ queryKey: ['friendship', currentUser?.id, profile?.id] });
-          queryClient.invalidateQueries({ queryKey: ['friendsCount', profile?.id] });
-          queryClient.invalidateQueries({ queryKey: ['friends'] });
-          setFeedback({ type: 'success', msg: 'Friend request accepted!' });
-        } catch (e) {
-          setFeedback({ type: 'error', msg: 'Failed to accept friend request.' });
+            await deleteDoc(doc(db, 'friendships', friendship.id));
+            queryClient.invalidateQueries({ queryKey: ['friendship', currentUser?.id, profile?.id] });
+            setFeedback({ type: 'success', msg: 'Friend request cancelled.' });
+        } catch(e) {
+            setFeedback({ type: 'error', msg: 'Failed to cancel friend request.' });
         }
-      } else {
-        try {
-          await deleteDoc(doc(db, 'friendships', friendship.id));
-          queryClient.invalidateQueries({ queryKey: ['friendship', currentUser?.id, profile?.id] });
-          setFeedback({ type: 'success', msg: 'Friend request cancelled.' });
-        } catch (e) {
-          setFeedback({ type: 'error', msg: 'Failed to cancel friend request.' });
-        }
-      }
-    } else if (friendship.status === 'accepted') {
-      try {
-        await deleteDoc(doc(db, 'friendships', friendship.id));
-        queryClient.invalidateQueries({ queryKey: ['friendship', currentUser?.id, profile?.id] });
-        queryClient.invalidateQueries({ queryKey: ['friendsCount', profile?.id] });
-        queryClient.invalidateQueries({ queryKey: ['friends'] });
-        setFeedback({ type: 'success', msg: 'Removed from friends.' });
-      } catch (e) {
-        setFeedback({ type: 'error', msg: 'Failed to unfriend user.' });
-      }
-    }
-    setTimeout(() => setFeedback(null), 3000);
-  };
-
-  const handleDeclineIncoming = async () => {
-    if (!friendship || friendship.status !== 'pending') return;
-    try {
-      await deleteDoc(doc(db, 'friendships', friendship.id));
-      queryClient.invalidateQueries({ queryKey: ['friendship', currentUser?.id, profile?.id] });
-      setFeedback({ type: 'success', msg: 'Friend request declined.' });
-    } catch (e) {
-      setFeedback({ type: 'error', msg: 'Failed to decline friend request.' });
     }
     setTimeout(() => setFeedback(null), 3000);
   };
 
   const handleUpdate = async () => {
-    if (!currentUser?.id) return;
     setIsUploading(true);
     try {
-      await updateDoc(doc(db, 'profiles', currentUser.id), editData);
-      const uDoc = await getDoc(doc(db, 'profiles', currentUser.id));
-      if (uDoc.exists()) {
-        const raw = uDoc.data();
-        const updatedData = { id: uDoc.id, ...raw } as any;
-        setCurrentUser(updatedData);
-        localStorage.setItem('next_media_user', JSON.stringify(updatedData));
-        import('@/lib/dexie').then(({ localDB }) => {
-          localDB.users.put({
-            id: uDoc.id,
-            name: raw.display_name || '',
-            display_name: raw.display_name || '',
-            username: raw.username || '',
-            avatar: raw.avatar_url || '',
-            avatar_url: raw.avatar_url || '',
-            email: raw.email || ''
-          }).catch(() => {});
-        });
-        setIsEditing(false);
-        queryClient.invalidateQueries({ queryKey: ['profile', username] });
-        queryClient.invalidateQueries({ queryKey: ['userPosts', profile?.id] });
-        toast.success('Profile updated!');
-      }
-    } catch (e: any) {
-      console.error("Failed to update profile", e);
-      toast.error(e?.message || 'Failed to update profile');
-    } finally {
-      setIsUploading(false);
+       await updateDoc(doc(db, 'profiles', currentUser?.id as string), editData);
+       const uDoc = await getDoc(doc(db, 'profiles', currentUser?.id as string));
+       if (uDoc.exists()) {
+           const updatedData = { id: uDoc.id, ...uDoc.data() };
+           setCurrentUser(updatedData as any);
+           // Update Dexie to instantly reflect globally
+           import('@/lib/dexie').then(({ localDB }) => {
+              localDB.users.put(updatedData as any);
+           });
+           
+           // Force window reload to apply global cache clear
+           setTimeout(() => {
+               window.location.reload();
+           }, 500);
+           setIsEditing(false); 
+           queryClient.invalidateQueries({ queryKey: ['profile', username] });
+       }
+    } catch(e) {
+       console.error("Failed to update profile", e);
     }
-  };
-
-  const renderBio = (bioText: string) => {
-    if (!bioText) return null;
-    const parts = bioText.split(/(\*\*.*?\*\*)/g);
-    return parts.map((part, idx) => {
-      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-        return <strong key={idx}>{part.slice(2, -2)}</strong>;
-      }
-      return <React.Fragment key={idx}>{part}</React.Fragment>;
-    });
+    setIsUploading(false);
   };
 
   if (profileLoading) return <div className="flex flex-col items-center justify-center p-40 gap-4"><div className="w-10 h-10 border-4 border-[#1877F2] border-t-transparent rounded-full animate-spin"></div><p className="font-bold text-gray-500">Loading profile data...</p></div>;
@@ -473,21 +389,10 @@ const Profile: React.FC = () => {
                 )
               ) : (
                 <>
-                  {friendStatus === 'pending' && friendship?.receiver_id === currentUser?.id ? (
-                    <>
-                      <button onClick={handleSendRequest} className="bg-[#1877F2] text-white px-5 py-2 rounded-lg font-bold flex items-center gap-2 shadow-md hover:brightness-110 transition-all">
-                        <Check size={18}/> Accept
-                      </button>
-                      <button onClick={handleDeclineIncoming} className="bg-gray-100 dark:bg-gray-800 text-gray-800 dark:text-white px-4 py-2 rounded-lg font-bold flex items-center gap-2 shadow-md hover:bg-gray-200 dark:hover:bg-gray-700 transition-all">
-                        <X size={18}/> Decline
-                      </button>
-                    </>
-                  ) : (
-                    <button onClick={handleSendRequest} className={`${friendStatus === 'accepted' ? 'bg-gray-100 dark:bg-gray-800 text-gray-800 dark:text-white' : 'bg-[#1877F2] text-white'} px-6 py-2 rounded-lg font-bold flex items-center gap-2 shadow-md hover:brightness-110 transition-all`}>
-                      {friendStatus === 'none' ? <><UserPlus size={18}/> Add Friend</> : friendStatus === 'pending' ? <><X size={18}/> Cancel Request</> : <><Check size={18}/> Friends</>}
-                    </button>
-                  )}
-                  <button onClick={() => currentUser ? navigate('/messages', { state: { userId: profile.id } }) : openAuthModal(undefined, 'Sign in to send a private message')} className="bg-gray-100 dark:bg-gray-800 text-gray-800 dark:text-white px-6 py-2 rounded-lg font-bold flex items-center gap-2 shadow-md hover:bg-gray-200 dark:hover:bg-gray-700 transition-all"><MessageCircle size={18}/> Message</button>
+                  <button onClick={handleSendRequest} className={`${friendStatus === 'accepted' ? 'bg-gray-100 dark:bg-gray-800 text-gray-800 dark:text-white' : 'bg-[#1877F2] text-white'} px-6 py-2 rounded-lg font-bold flex items-center gap-2 shadow-md hover:brightness-110 transition-all`}>
+                    {friendStatus === 'none' ? <><UserPlus size={18}/> Add Friend</> : <><Check size={18}/> {friendStatus.toUpperCase()}</>}
+                  </button>
+                  <button onClick={() => navigate('/messages', { state: { userId: profile.id } })} className="bg-gray-100 dark:bg-gray-800 text-gray-800 dark:text-white px-6 py-2 rounded-lg font-bold flex items-center gap-2 shadow-md hover:bg-gray-200 dark:hover:bg-gray-700 transition-all"><MessageCircle size={18}/> Message</button>
                 </>
               )}
             </div>
@@ -502,18 +407,16 @@ const Profile: React.FC = () => {
               {isEditing ? (
                 <textarea value={editData.bio} onChange={e => setEditData({...editData, bio: e.target.value})} className="w-full border dark:border-gray-700 rounded-lg p-2 text-center italic text-gray-800 dark:text-white bg-transparent focus:ring-2 focus:ring-blue-200 outline-none" rows={3}/>
               ) : (
-                <p className="text-center italic font-medium text-gray-700 dark:text-gray-300">
-                  {renderBio(profile.bio || '')}
-                </p>
+                <p className="text-center italic font-medium text-gray-700 dark:text-gray-300" dangerouslySetInnerHTML={{ 
+                  __html: profile.bio ? profile.bio.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>') : '' 
+                }} />
               )}
               <div className="mt-6 space-y-4">
                 <div className="flex items-center gap-3 text-gray-600 dark:text-gray-400 font-medium"><Users className="text-gray-400" size={20} /> <span className="font-bold text-gray-900 dark:text-white">{friendsCount}</span> Friends</div>
                 <div className="flex items-center gap-3 text-gray-600 dark:text-gray-400 font-medium"><Calendar className="text-gray-400" size={20} /> Member since {profile.created_at ? new Date(profile.created_at).getFullYear() : '2023'}</div>
                 <div className="flex items-center gap-3 text-gray-600 dark:text-gray-400 font-medium"><CheckCircle className="text-gray-400" size={20} /> Active User</div>
               </div>
-              {isOwnProfile && !isEditing && (
-                <button onClick={() => setIsEditing(true)} className="w-full bg-[#f0f2f5] dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 py-2.5 rounded-xl font-bold mt-6 text-gray-800 dark:text-white transition-colors">Edit Bio</button>
-              )}
+              <button onClick={() => setIsEditing(true)} className="w-full bg-[#f0f2f5] dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 py-2.5 rounded-xl font-bold mt-6 text-gray-800 dark:text-white transition-colors">Edit Bio</button>
             </div>
           </div>
 

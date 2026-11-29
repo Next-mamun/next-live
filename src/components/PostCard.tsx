@@ -5,7 +5,7 @@ import { ThumbsUp, MessageSquare, Trash2, Eye, Send, MessageCircle, Share2, Clap
 import { Link, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { db } from '@/lib/firebase';
-import { doc, getDoc, setDoc, deleteDoc, updateDoc, collection, query, where, getDocs, addDoc, increment } from 'firebase/firestore';
+import { doc, getDoc, setDoc, deleteDoc, updateDoc, collection, query, where, getDocs, addDoc } from 'firebase/firestore';
 import { useAuth, useTheme } from '@/contexts/AuthContext';
 import { VerifiedBadge } from '@/components/VerifiedBadge';
 import ZoomableImage from '@/components/ZoomableImage';
@@ -46,61 +46,22 @@ const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCar
   
   const cardRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    setIsLiked(Boolean(initialIsLiked));
+    useEffect(() => {
+    let unmounted = false;
+    // Avoid N+1 Firebase read - rely on initialIsLiked or likes array if provided
+    if (initialIsLiked) setIsLiked(true);
+    return () => { unmounted = true; };
   }, [post.id, currentUser?.id, initialIsLiked]);
 
   const loadCommentsOnDemand = async () => {
+    if (hasFetchedComments) return;
     try {
        const cSnap = await getDocs(query(collection(db, 'comments'), where('post_id', '==', post.id)));
        const commentsData = await Promise.all(cSnap.docs.map(async cd => {
           const cdData = cd.data();
-          let profileData = null;
-          
-          // 1. Try embedded zero-read data
-          if (cdData.author_name) {
-             profileData = {
-                display_name: cdData.author_name,
-                username: cdData.author_username || 'user',
-                avatar_url: cdData.author_avatar || ''
-             };
-          }
-          
-          // 2. Try zero-read local indexedDB cache
-          if (!profileData) {
-             const { localDB } = await import('@/lib/dexie');
-             try {
-                const cached = await localDB.users.get(cdData.user_id);
-                if (cached) {
-                   profileData = {
-                      display_name: cached.display_name || cached.name || 'User',
-                      username: cached.username || 'user',
-                      avatar_url: cached.avatar_url || cached.avatar || ''
-                   };
-                }
-             } catch(e) {}
-          }
-          
-          // 3. Fallback to Firebase
-          if (!profileData) {
-             try {
-               const uDoc = await getDoc(doc(db, 'profiles', cdData.user_id));
-               if (uDoc.exists()) profileData = uDoc.data();
-             } catch(e) {}
-          }
-
-          return { 
-            id: cd.id, 
-            ...cdData, 
-            profiles: profileData || {
-              display_name: 'User',
-              username: 'user',
-              avatar_url: ''
-            }
-          };
+          const uDoc = await getDoc(doc(db, 'profiles', cdData.user_id));
+          return { id: cd.id, ...cdData, profiles: uDoc.exists() ? uDoc.data() : null };
        }));
-       
-       commentsData.sort((a: any, b: any) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime());
        setLocalComments(commentsData);
        setCommentsCount(commentsData.length);
        setHasFetchedComments(true);
@@ -122,41 +83,30 @@ const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCar
     }
   }, [onObserve]);
 
-  // Sync local state if post prop changes from server, without clearing loaded comments
+  // Sync local state if post prop changes from server
   useEffect(() => {
     setIsLiked(post.likes?.some((l: any) => l.user_id === currentUser?.id));
-    if (post.like_count !== undefined) setLikesCount(post.like_count);
-    else if (post.likes?.length !== undefined) setLikesCount(post.likes.length);
-    
-    if (post.comment_count !== undefined && !hasFetchedComments) {
-      setCommentsCount(post.comment_count);
-    }
-    if (!hasFetchedComments && Array.isArray(post.comments) && post.comments.length > 0) {
-      setLocalComments(post.comments);
-    }
-  }, [post.likes, post.like_count, post.comment_count, post.comments, currentUser?.id, hasFetchedComments]);
-
-  const openAuthModal = useGlobalStore((state) => state.openAuthModal);
+    setLikesCount(post.likes?.length || 0);
+    setLocalComments(post.comments || []);
+  }, [post.likes, post.comments, currentUser?.id]);
 
   const handleLike = async () => {
     if (!currentUser) {
-      openAuthModal(() => handleLike(), 'Sign in to like this post and join the conversation');
+      window.location.href = `/login?returnUrl=${encodeURIComponent(`/post/${post.id}`)}`;
       return;
     }
-    // Optimistic update (capture previous state cleanly for deterministic rollback)
-    const prevLiked = Boolean(isLiked);
-    const prevCount = likesCount;
-    const prevLikes = Array.isArray(post.likes) ? post.likes : [];
-    const newIsLiked = !prevLiked;
+    // Optimistic update
+    const newIsLiked = !isLiked;
     setIsLiked(newIsLiked);
-    setLikesCount(Math.max(0, prevCount + (newIsLiked ? 1 : -1)));
+    const newLikesCount = newIsLiked ? likesCount + 1 : likesCount - 1;
+    setLikesCount(newLikesCount);
     
     // Update global store
-    const { updatePostOptimistic } = useGlobalStore.getState();
+    const { updatePostOptimistic } = (await import('@/store/useGlobalStore')).useGlobalStore.getState();
     updatePostOptimistic(post.id, { 
       likes: newIsLiked 
-        ? [...prevLikes, { user_id: currentUser.id }] 
-        : prevLikes.filter((l: any) => l.user_id !== currentUser.id)
+        ? [...(post.likes || []), { user_id: currentUser.id }] 
+        : (post.likes || []).filter((l: any) => l.user_id !== currentUser.id)
     });
 
     if (newIsLiked) {
@@ -165,27 +115,24 @@ const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCar
     }
     
     try {
-      const likeId = `${post.id}_${currentUser.id}`;
-      const likeDocRef = doc(db, 'likes', likeId);
+      const likesRef = collection(db, 'likes');
+      const q = query(likesRef, where('post_id', '==', post.id), where('user_id', '==', currentUser.id));
+      const snap = await getDocs(q);
 
-      if (prevLiked) {
-        // Delete like using deterministic ID
-        await deleteDoc(likeDocRef);
+      if (isLiked) {
+        // Delete like
+        snap.forEach(async (d) => {
+           await deleteDoc(doc(db, 'likes', d.id));
+        });
       } else {
-        // Insert like using deterministic ID
-        await setDoc(likeDocRef, { post_id: post.id, user_id: currentUser.id, created_at: new Date().toISOString() });
-        
+        // Insert like
+        if (snap.empty) {
+           await addDoc(likesRef, { post_id: post.id, user_id: currentUser.id, created_at: new Date().toISOString() });
+        }
         if (post.user_id !== currentUser.id) {
-          const senderName = currentUser.display_name || currentUser.username || 'Someone';
-          const usernameTag = currentUser.username ? ` (@${currentUser.username})` : '';
-
           await addDoc(collection(db, 'notifications'), {
             user_id: post.user_id,
             sender_id: currentUser.id,
-            sender_name: senderName,
-            sender_username: currentUser.username || '',
-            sender_avatar: currentUser.avatar_url || '',
-            post_id: post.id,
             type: 'like',
             is_read: false,
             created_at: new Date().toISOString()
@@ -193,17 +140,9 @@ const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCar
           
           triggerNotification(
             post.user_id,
-            `${senderName}${usernameTag}`,
-            'liked your post.',
-            {
-              type: 'like',
-              post_id: post.id,
-              sender_id: currentUser.id,
-              sender_name: senderName,
-              sender_username: currentUser.username || '',
-              sender_avatar: currentUser.avatar_url || '',
-              url: `/post/${post.id}`
-            }
+            'New Like',
+            `${currentUser.display_name || 'Someone'} liked your post.`,
+            { type: 'like', post_id: post.id, sender_id: currentUser.id }
           );
 
           queryClient.invalidateQueries({ queryKey: ['notifications', post.user_id] });
@@ -212,11 +151,9 @@ const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCar
       queryClient.invalidateQueries({ queryKey: ['posts'] });
       queryClient.invalidateQueries({ queryKey: ['userPosts'] });
     } catch (error) {
-      // Revert cleanly to pre-click state on failure
-      setIsLiked(prevLiked);
-      setLikesCount(prevCount);
-      updatePostOptimistic(post.id, { likes: prevLikes });
-      toast.error('Failed to update like');
+      // Revert on failure
+      setIsLiked(isLiked);
+      setLikesCount(post.likes?.length || 0);
       console.error("Failed to toggle like", error);
     }
   };
@@ -256,108 +193,58 @@ const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCar
       e.preventDefault();
       e.stopPropagation();
     }
+    if (!currentUser) {
+      window.location.href = `/login?returnUrl=${encodeURIComponent(`/post/${post.id}`)}`;
+      return;
+    }
     toggleComments();
   };
 
   const handleComment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!comment.trim()) return;
-    if (!currentUser) {
-      openAuthModal(() => handleComment(e), 'Sign in to write a comment on this post');
-      return;
-    }
+    if (!comment.trim() || !currentUser) return;
     
-    const commentText = comment.trim();
-    setComment('');
-
     // Optimistic comment
     const newComment = {
-      id: `comment-${Date.now()}`,
+      id: `temp-${Date.now()}`,
       post_id: post.id,
       user_id: currentUser.id,
-      content: commentText,
+      content: comment,
       created_at: new Date().toISOString(),
-      profiles: {
-        id: currentUser.id,
-        display_name: currentUser.display_name || 'User',
-        username: currentUser.username || 'user',
-        avatar_url: currentUser.avatar_url || '',
-        is_verified: currentUser.is_verified || false
-      }
+      profiles: currentUser
     };
     
     setLocalComments(prev => [...prev, newComment]);
     setCommentsCount(c => c + 1);
-    setHasFetchedComments(true);
+    const commentText = comment;
+    setComment('');
 
     try {
-      const docRef = await addDoc(collection(db, 'comments'), { 
-        post_id: post.id, 
-        user_id: currentUser.id, 
-        content: commentText, 
-        created_at: newComment.created_at,
-        author_name: currentUser.display_name || 'User',
-        author_username: currentUser.username || 'user',
-        author_avatar: currentUser.avatar_url || '',
-        author_verified: Boolean(currentUser.is_verified)
-      });
-
-      // Update with real Firestore ID
-      setLocalComments(prev => prev.map(c => c.id === newComment.id ? { ...c, id: docRef.id } : c));
-
-      // Atomic increment on Firestore posts document
-      try {
-        await updateDoc(doc(db, 'posts', post.id), {
-          comment_count: increment(1)
-        });
-      } catch (e) {}
-
-      // Update global store
-      const { updatePostOptimistic } = useGlobalStore.getState();
-      updatePostOptimistic(post.id, { 
-        comment_count: (post.comment_count || 0) + 1,
-        comments: [...(post.comments || []), { ...newComment, id: docRef.id }]
-      });
-
+      await addDoc(collection(db, 'comments'), { post_id: post.id, user_id: currentUser.id, content: commentText, created_at: new Date().toISOString() });
       if (post.user_id !== currentUser.id) {
-        const senderName = currentUser.display_name || currentUser.username || 'Someone';
-        const usernameTag = currentUser.username ? ` (@${currentUser.username})` : '';
-
         await addDoc(collection(db, 'notifications'), {
           user_id: post.user_id,
           sender_id: currentUser.id,
-          sender_name: senderName,
-          sender_username: currentUser.username || '',
-          sender_avatar: currentUser.avatar_url || '',
-          post_id: post.id,
           type: 'comment',
-          content: commentText,
           is_read: false,
           created_at: new Date().toISOString()
-        }).catch(() => {});
+        });
         
         triggerNotification(
           post.user_id,
-          `${senderName}${usernameTag}`,
-          `commented: "${commentText.slice(0, 35)}..."`,
-          {
-            type: 'comment',
-            post_id: post.id,
-            sender_id: currentUser.id,
-            sender_name: senderName,
-            sender_username: currentUser.username || '',
-            sender_avatar: currentUser.avatar_url || '',
-            url: `/post/${post.id}`
-          }
+          'New Comment',
+          `${currentUser.display_name || 'Someone'} commented: ${commentText}`,
+          { type: 'comment', post_id: post.id, sender_id: currentUser.id }
         );
 
         queryClient.invalidateQueries({ queryKey: ['notifications', post.user_id] });
       }
+      queryClient.invalidateQueries({ queryKey: ['posts'] });
+      queryClient.invalidateQueries({ queryKey: ['userPosts'] });
     } catch (error) {
-      setLocalComments(prev => prev.filter(c => c.id !== newComment.id));
-      setCommentsCount(c => Math.max(0, c - 1));
+      // Revert on error
+      setLocalComments(post.comments || []);
       console.error("Failed to post comment", error);
-      toast.error("Failed to send comment");
     }
   };
 
@@ -458,7 +345,7 @@ const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCar
                   onClick={async () => {
                     setShowMenu(false);
                     try {
-                      const { localDB } = await import('@/lib/dexie');
+                      const { localDB } = require('@/lib/dexie');
                       await localDB.saved_content.put({
                         id: post.id,
                         media_url: post.media_url || '',

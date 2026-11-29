@@ -1,7 +1,7 @@
 import { addDoc, collection, doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db } from './firebase';
 import { supabase } from './supabase';
-import { localDB, saveLocalConversation } from './dexie';
+import { localDB } from './dexie';
 import { useGlobalStore } from '@/store/useGlobalStore';
 
 const DB_SWITCH_KEY = 'next_media_db_fallback';
@@ -127,54 +127,24 @@ export const dualWriteMessage = async (messageData: any) => {
     chatId: chatId,
     chat_id: chatId,
     created_at: createdAtStr,
-    synced: false,
-    firebase_synced: !!messageData.firebase_synced,
-    supabase_synced: !!messageData.supabase_synced,
-    status: 'pending'
+    synced: true
   };
 
   // 1. Dexie Local DB Write for immediate local persistence
   try {
     await localDB.messages.put(payload as any);
-    const partnerId = payload.receiver_id;
-    if (partnerId) {
-      saveLocalConversation({
-        id: partnerId,
-        partner_id: partnerId,
-        last_message: payload,
-        last_message_text: textContent || payload.content || '',
-        last_message_time: createdAtStr,
-        last_sender_id: payload.sender_id
-      }).catch(console.warn);
-    }
   } catch (err) {
     console.warn("Dexie local write error:", err);
   }
 
-  // 2. True Dual-Write: Persist to Firebase Firestore AND Supabase simultaneously
-  let fbSuccess = !!messageData.firebase_synced;
-  let supaSuccess = !!messageData.supabase_synced;
+  // 2. Primary / Fallback Routing
+  const globalStore = useGlobalStore.getState();
+  let writeSuccess = false;
 
-  const writeFirebase = async () => {
-    if (fbSuccess) return;
+  if (globalStore.isSupabaseActive) {
     try {
-      const msgRef = doc(db, 'messages', msgRefId);
-      const firebasePayload = { ...payload };
-      delete firebasePayload.synced;
-      delete firebasePayload.firebase_synced;
-      delete firebasePayload.supabase_synced;
-      delete firebasePayload.status;
-      await setDoc(msgRef, firebasePayload);
-      fbSuccess = true;
-    } catch (firebaseErr) {
-      console.error("Firebase message write error:", firebaseErr);
-    }
-  };
-
-  const writeSupabase = async () => {
-    if (supaSuccess) return;
-    try {
-      const { error } = await supabase.from('messages').upsert({
+      console.log(`🚀 [Supabase Insert] Writing message to Supabase: ${msgRefId}`);
+      const { data, error } = await supabase.from('messages').insert({
         id: msgRefId,
         sender_id: payload.sender_id,
         receiver_id: payload.receiver_id,
@@ -185,39 +155,27 @@ export const dualWriteMessage = async (messageData: any) => {
         media_url: payload.media_url || null,
         media_type: payload.media_type || null,
         created_at: createdAtStr
-      }, { onConflict: 'id' });
+      }).select();
+      
       if (error) throw error;
-      supaSuccess = true;
+      console.log('✅ [Supabase Insert Success]:', data);
+      writeSuccess = true;
     } catch (error) {
-      console.warn('Supabase message upsert warning:', error);
-      useGlobalStore.getState().triggerFirebaseFallback();
+      console.error('❌ [Supabase Insert Failed]:', error);
+      globalStore.triggerFirebaseFallback();
     }
-  };
+  }
 
-  // Run both writes in parallel for guaranteed persistence across all devices
-  await Promise.allSettled([writeFirebase(), writeSupabase()]);
-
-  // 3. Reconcile Dexie sync state based on real outcome (both backends tracked independently)
-  const fullySynced = fbSuccess && supaSuccess;
-  if (fbSuccess || supaSuccess) {
+  if (!globalStore.isSupabaseActive && !writeSuccess) {
     try {
-      await localDB.messages.update(msgRefId, {
-        synced: fullySynced,
-        firebase_synced: fbSuccess,
-        supabase_synced: supaSuccess,
-        status: 'sent'
-      });
-    } catch (_) {}
-  } else {
-    try {
-      await localDB.messages.update(msgRefId, {
-        synced: false,
-        firebase_synced: false,
-        supabase_synced: false,
-        status: 'failed'
-      });
-    } catch (_) {}
-    throw new Error('Network error: message could not be sent to cloud storage');
+      // 3. Fallback to Firebase Firestore
+      const msgRef = doc(db, 'messages', msgRefId);
+      const firebasePayload = { ...payload };
+      delete firebasePayload.synced; // Clean up before sending to FB
+      await setDoc(msgRef, firebasePayload);
+    } catch (firebaseErr) {
+      console.error("Firebase fallback write also failed:", firebaseErr);
+    }
   }
 
   return { id: msgRefId };

@@ -6,7 +6,7 @@ import YouTube from 'react-youtube';
 import { 
   Play, Pause, Volume2, Mic, MicOff, Video, VideoOff, 
   Users, Lock, Unlock, LogOut, Send, Trash2, StepForward, Image as ImageIcon, SmilePlus,
-  X, Copy, Check, Loader2, Camera
+  X, Copy, Check, Loader2
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { VideoStreamPlayer } from '@/components/VideoStreamPlayer';
@@ -14,7 +14,6 @@ import { DraggablePip } from '@/components/DraggablePip';
 import { RemoteAudioStream } from '@/components/RemoteAudioStream';
 import { ProfileAvatar } from '@/components/ProfileAvatar';
 import { getDynamicIceConfig, HD_AUDIO_CONSTRAINTS } from '@/lib/webrtcConfig';
-import { useContentFilter } from '@/hooks/useContentFilter';
 
 // Types
 type Role = 'HOST' | 'GUEST';
@@ -52,10 +51,15 @@ interface Participant {
   isHost: boolean;
 }
 
+const STUN_URLS = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun2.l.google.com:19302' }
+];
+
 const Cinema: React.FC = () => {
   const { currentUser } = useAuth();
   const navigate = useNavigate();
-  const { scanFile } = useContentFilter();
   const [searchParams] = useSearchParams();
   const params = useParams();
   const urlRoomCode = searchParams.get('code') || params.id || '';
@@ -79,7 +83,6 @@ const Cinema: React.FC = () => {
 
   // P2P State
   const peerRef = useRef<Peer | null>(null);
-  const dataConnsRef = useRef<Record<string, DataConnection>>({});
   const [peers, setPeers] = useState<Record<string, PeerInfo>>({});
   const [participants, setParticipants] = useState<Participant[]>([]);
   const [showParticipants, setShowParticipants] = useState(false);
@@ -89,7 +92,6 @@ const Cinema: React.FC = () => {
 
   // Media Streams & Audio Ducking
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
-  const localStreamRef = useRef<MediaStream | null>(null);
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
   const [micEnabled, setMicEnabled] = useState(false);
   const [videoEnabled, setVideoEnabled] = useState(false);
@@ -123,51 +125,6 @@ const Cinema: React.FC = () => {
 
   const roomCodeRef = useRef(roomCode);
   useEffect(() => { roomCodeRef.current = roomCode; }, [roomCode]);
-
-  const handleLeaveRoomRef = useRef<() => void>(() => {});
-
-  useEffect(() => { localStreamRef.current = localStream; }, [localStream]);
-
-  // UNMOUNT CLEANUP: Ensure all media tracks, intervals, and peer connections are released when navigating away
-  useEffect(() => {
-    return () => {
-      if (pingIntervalRef.current) {
-        clearInterval(pingIntervalRef.current);
-        pingIntervalRef.current = null;
-      }
-      if (duckingIntervalRef.current) {
-        clearInterval(duckingIntervalRef.current);
-        duckingIntervalRef.current = null;
-      }
-      if (typingTimerRef.current) {
-        clearTimeout(typingTimerRef.current);
-        typingTimerRef.current = null;
-      }
-      if (peerRef.current) {
-        try { peerRef.current.destroy(); } catch (e) {}
-        peerRef.current = null;
-      }
-      dataConnsRef.current = {};
-      if (audioContextRef.current) {
-        try { audioContextRef.current.close(); } catch (e) {}
-        audioContextRef.current = null;
-      }
-      if (localStreamRef.current) {
-        try { localStreamRef.current.getTracks().forEach(track => track.stop()); } catch (e) {}
-        localStreamRef.current = null;
-      }
-      if ((window as any).cinemaLocalStream) {
-        try { (window as any).cinemaLocalStream.getTracks().forEach((t: MediaStreamTrack) => t.stop()); } catch (e) {}
-        (window as any).cinemaLocalStream = null;
-      }
-      // Clean up session storage so navigating away from Cinema leaves a fresh state
-      try {
-        sessionStorage.removeItem('active_room_code');
-        sessionStorage.removeItem('active_room_type');
-        sessionStorage.removeItem('active_room_is_host');
-      } catch (e) {}
-    };
-  }, []);
 
   const lastSyncStateRef = useRef<{ time: number; state: 'PLAYING' | 'PAUSED'; videoId: string } | null>(null);
 
@@ -351,50 +308,31 @@ const Cinema: React.FC = () => {
       call.answer(currentStream || undefined);
 
       call.on('stream', (remoteMediaStream) => {
-        try {
-          if (remoteMediaStream) {
-            setRemoteStreams(prev => ({ ...prev, [call.peer]: remoteMediaStream }));
-            
-            // Safe check if stream has video track
-            const tracks = remoteMediaStream.getVideoTracks ? remoteMediaStream.getVideoTracks() : [];
-            if (tracks && tracks.length > 0 && tracks[0]?.enabled) {
-              setActiveCameraPeers(prev => new Set(prev).add(call.peer));
-            }
-          }
-        } catch (e) {
-          console.warn('[Cinema] Error handling incoming media stream:', e);
+        setRemoteStreams(prev => ({ ...prev, [call.peer]: remoteMediaStream }));
+        
+        // Check if stream has video track
+        if (remoteMediaStream.getVideoTracks().length > 0 && remoteMediaStream.getVideoTracks()[0].enabled) {
+          setActiveCameraPeers(prev => new Set(prev).add(call.peer));
         }
       });
     });
 
-    let hostRetryCount = 0;
-    const maxHostRetries = 2;
-    let guestRetryCount = 0;
-    const maxGuestRetries = 3;
+    let retryCount = 0;
+    const maxRetries = 3;
 
     peer.on('error', (err: any) => {
       const errType = err?.type;
       if (errType === 'unavailable-id' && hostMode) {
-        if (hostRetryCount < maxHostRetries) {
-          hostRetryCount++;
-          console.warn(`[Cinema] Host ID occupied, retrying reclaim (${hostRetryCount}/${maxHostRetries}) in 2s...`);
-          setTimeout(() => {
-            if (peerRef.current && !peerRef.current.destroyed) {
-              try { peerRef.current.destroy(); } catch (e) {}
-              peerRef.current = null;
-              initPeerJS(cleanCode, true);
-            }
-          }, 2000);
-        } else {
-          setIsConnecting(false);
-          console.warn('[Cinema] Host ID occupied and cannot be reclaimed:', cleanCode);
-          toast.error(`Room #${cleanCode} was recently active or busy. Returning to lobby.`);
-          handleLeaveRoomRef.current();
-        }
+        console.warn('[Cinema] Host ID occupied, retrying reclaim in 1.5s...');
+        setTimeout(() => {
+          if (peerRef.current && !peerRef.current.destroyed) {
+            initPeerJS(cleanCode, true);
+          }
+        }, 1500);
       } else if (errType === 'peer-unavailable' && !hostMode) {
-        if (guestRetryCount < maxGuestRetries) {
-          guestRetryCount++;
-          console.warn(`[Cinema] Host not reached yet (attempt ${guestRetryCount}/${maxGuestRetries}), retrying in 2s...`);
+        if (retryCount < maxRetries) {
+          retryCount++;
+          console.warn(`[Cinema] Host not reached yet (attempt ${retryCount}/${maxRetries}), retrying in 2s...`);
           setTimeout(() => {
             if (peerRef.current && !peerRef.current.destroyed) {
               connectToHost(peerRef.current, cleanCode);
@@ -403,8 +341,7 @@ const Cinema: React.FC = () => {
         } else {
           setIsConnecting(false);
           console.warn('[Cinema] Host offline or room does not exist:', cleanCode);
-          toast.error(`Room #${cleanCode} host is currently offline.`);
-          handleLeaveRoomRef.current();
+          toast.error(`Room #${cleanCode} host is currently offline. Please verify the code.`);
         }
       } else {
         setIsConnecting(false);
@@ -442,7 +379,6 @@ const Cinema: React.FC = () => {
   };
 
   const setupDataConnection = (conn: DataConnection, hostMode: boolean, cleanCode: string) => {
-    dataConnsRef.current[conn.peer] = conn;
     conn.on('open', () => {
       console.log(`[Cinema] Data connection opened with: ${conn.peer}`);
       setIsConnecting(false);
@@ -514,7 +450,6 @@ const Cinema: React.FC = () => {
   };
 
   const handlePeerDisconnect = (peerId: string) => {
-    delete dataConnsRef.current[peerId];
     setPeers(prev => {
       const updated = { ...prev };
       delete updated[peerId];
@@ -554,13 +489,11 @@ const Cinema: React.FC = () => {
         // MODULE 2: Lobby Sync -> Admin sees User B immediately
         setPeers(prev => {
           const existing = prev[peerId];
-          const conn = existing?.conn || dataConnsRef.current[peerId];
-          if (!conn) return prev;
           return {
             ...prev,
             [peerId]: {
               id: peerId,
-              conn,
+              conn: existing?.conn || (data as any),
               role: peerId === getHostPeerId(roomCodeRef.current) ? 'HOST' : 'GUEST',
               joinedAt: existing?.joinedAt || Date.now(),
               profile: data.user
@@ -735,39 +668,17 @@ const Cinema: React.FC = () => {
   // PAGE REHYDRATION (Module 1.4: Persistence from sessionStorage)
   // --------------------------------------------------------------------------
   useEffect(() => {
-    try {
-      const savedCode = sessionStorage.getItem('active_room_code');
-      const savedType = sessionStorage.getItem('active_room_type');
-      const savedHost = sessionStorage.getItem('active_room_is_host') === 'true';
+    const savedCode = sessionStorage.getItem('active_room_code');
+    const savedType = sessionStorage.getItem('active_room_type');
+    const savedHost = sessionStorage.getItem('active_room_is_host') === 'true';
 
-      const isValidCode = Boolean(
-        savedCode && 
-        typeof savedCode === 'string' && 
-        savedCode.trim().length >= 4 && 
-        savedCode !== 'null' && 
-        savedCode !== 'undefined'
-      );
-
-      if (isValidCode && savedType === 'cinema' && view === 'ENTRY') {
-        const cleanCode = savedCode!.trim().toUpperCase();
-        console.log(`[Cinema] Safely rehydrating room state from sessionStorage: ${cleanCode}`);
-        setRoomCode(cleanCode);
-        setIsHost(savedHost);
-        isHostRef.current = savedHost;
-        enterRoom(cleanCode, savedHost);
-      } else if (savedType === 'cinema' && !isValidCode) {
-        sessionStorage.removeItem('active_room_code');
-        sessionStorage.removeItem('active_room_type');
-        sessionStorage.removeItem('active_room_is_host');
-      }
-    } catch (err) {
-      console.warn('[Cinema] Error during room rehydration, clearing stale session:', err);
-      try {
-        sessionStorage.removeItem('active_room_code');
-        sessionStorage.removeItem('active_room_type');
-        sessionStorage.removeItem('active_room_is_host');
-      } catch (e) {}
-      setView('ENTRY');
+    if (savedCode && savedType === 'cinema' && view === 'ENTRY') {
+      console.log(`[Cinema] Rehydrating room state from sessionStorage: ${savedCode}`);
+      setRoomCode(savedCode);
+      setIsHost(savedHost);
+      isHostRef.current = savedHost;
+      initPeerJS(savedCode, savedHost);
+      enterRoom(savedCode, savedHost);
     }
   }, []);
 
@@ -776,8 +687,7 @@ const Cinema: React.FC = () => {
   // --------------------------------------------------------------------------
   const enterRoom = (code: string, hostMode = isHost) => {
     initAudioContext();
-    const cleanCode = (code || '').trim().toUpperCase();
-    if (!cleanCode) return;
+    const cleanCode = code.trim().toUpperCase();
 
     sessionStorage.setItem('active_room_code', cleanCode);
     sessionStorage.setItem('active_room_type', 'cinema');
@@ -816,19 +726,17 @@ const Cinema: React.FC = () => {
     }
 
     if (localStream) {
-      try { localStream.getTracks().forEach(track => track.stop()); } catch (e) {}
+      localStream.getTracks().forEach(track => track.stop());
       setLocalStream(null);
     }
     if ((window as any).cinemaLocalStream) {
-      try { (window as any).cinemaLocalStream.getTracks().forEach((t: MediaStreamTrack) => t.stop()); } catch (e) {}
+      (window as any).cinemaLocalStream.getTracks().forEach((t: MediaStreamTrack) => t.stop());
       (window as any).cinemaLocalStream = null;
     }
 
-    try {
-      sessionStorage.removeItem('active_room_code');
-      sessionStorage.removeItem('active_room_type');
-      sessionStorage.removeItem('active_room_is_host');
-    } catch (e) {}
+    sessionStorage.removeItem('active_room_code');
+    sessionStorage.removeItem('active_room_type');
+    sessionStorage.removeItem('active_room_is_host');
 
     setPeers({});
     setParticipants([]);
@@ -845,10 +753,6 @@ const Cinema: React.FC = () => {
 
     toast.info('Left the Cinema Hall');
   };
-
-  useEffect(() => {
-    handleLeaveRoomRef.current = handleLeaveRoom;
-  });
 
   // --------------------------------------------------------------------------
   // CREATION & JOINING INITIATION
@@ -1160,17 +1064,9 @@ const Cinema: React.FC = () => {
     broadcast({ type: 'TYPING', isTyping: false, user: currentUser.display_name });
   };
 
-  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    const inputEl = e.target;
     if (!file || !currentUser) return;
-
-    // Ultra-strict AI Content Scanning for Cinema Chat
-    const isSafe = await scanFile(file, inputEl);
-    if (!isSafe) {
-      return;
-    }
-
     const reader = new FileReader();
     reader.onload = () => {
       const msg: ChatMessage = {
@@ -1189,7 +1085,6 @@ const Cinema: React.FC = () => {
       setChatMessages(prev => [msg, ...prev]);
     };
     reader.readAsDataURL(file);
-    e.target.value = '';
   };
 
   const deleteMessage = (id: string) => {
@@ -1224,12 +1119,12 @@ const Cinema: React.FC = () => {
           </div>
 
           <div className="space-y-6">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="flex gap-4">
               <button 
                 onClick={handleCreateTheatre}
-                className="bg-[#1877F2] text-white rounded-2xl py-3.5 px-3 font-bold text-sm hover:bg-blue-600 transition-all active:scale-95 shadow-lg shadow-blue-500/30 flex flex-col items-center gap-1.5"
+                className="flex-1 bg-[#1877F2] text-white rounded-2xl py-4 font-bold text-lg hover:bg-blue-600 transition-all active:scale-95 shadow-lg shadow-blue-500/30 flex flex-col items-center gap-2"
               >
-                <Video size={24} />
+                <Video size={26} />
                 <span>Create Cinema</span>
               </button>
               <button 
@@ -1238,9 +1133,9 @@ const Cinema: React.FC = () => {
                   const code = `M${randomDigits}`; // Exact format requested: M + 4 random digits (e.g. M3737)
                   navigate(`/meet?code=${code}&host=true`);
                 }}
-                className="bg-[#25D366] text-white rounded-2xl py-3.5 px-3 font-bold text-sm hover:bg-green-600 transition-all active:scale-95 shadow-lg shadow-green-500/30 flex flex-col items-center gap-1.5"
+                className="flex-1 bg-[#25D366] text-white rounded-2xl py-4 font-bold text-lg hover:bg-green-600 transition-all active:scale-95 shadow-lg shadow-green-500/30 flex flex-col items-center gap-2"
               >
-                <Users size={24} />
+                <Users size={26} />
                 <span>Create Meet</span>
               </button>
             </div>
@@ -1375,8 +1270,7 @@ const Cinema: React.FC = () => {
 
       {Object.entries(remoteStreams).map(([peerId, stream], idx) => {
         const p = peers[peerId];
-        const tracks = stream?.getVideoTracks ? stream.getVideoTracks() : [];
-        const isCameraOn = activeCameraPeers.has(peerId) || Boolean(tracks && tracks.length > 0 && tracks[0]?.enabled);
+        const isCameraOn = activeCameraPeers.has(peerId) || (stream.getVideoTracks().length > 0 && stream.getVideoTracks()[0].enabled);
         
         // If PiP is disabled, we MUST still render a hidden video element to play the incoming audio track
         if (!isCameraOn) {
@@ -1400,7 +1294,7 @@ const Cinema: React.FC = () => {
             isLocal={false}
             isMuted={false}
             isSpeaking={p?.isSpeaking}
-            initialPosition={{ x: (typeof window !== 'undefined' ? window.innerWidth : 360) - 160, y: 70 + idx * 160 }}
+            initialPosition={{ x: window.innerWidth - 160, y: 70 + idx * 160 }}
           />
         );
       })}
@@ -1421,7 +1315,6 @@ const Cinema: React.FC = () => {
             <span>{participants.length > 0 ? participants.length : (Object.keys(peers).length + 1)}</span>
           </button>
           
-
           <button onClick={handleLeaveRoom} className="p-2 bg-black/70 backdrop-blur hover:bg-red-500/20 text-white hover:text-red-500 rounded-full transition-colors border border-white/10" title="Leave Room">
             <LogOut size={16} />
           </button>
@@ -1446,11 +1339,11 @@ const Cinema: React.FC = () => {
             </div>
             
             <div className="max-h-72 overflow-y-auto p-3 space-y-2">
-              {participants.filter(Boolean).map((p, i) => (
-                <div key={p.id || String(i)} className="flex items-center justify-between p-3 rounded-2xl bg-black/50 border border-gray-800/80 hover:border-gray-700 transition-colors">
+              {participants.map((p, i) => (
+                <div key={p.id || i} className="flex items-center justify-between p-3 rounded-2xl bg-black/50 border border-gray-800/80 hover:border-gray-700 transition-colors">
                   <div className="flex items-center gap-3 min-w-0">
                     {p.avatar ? (
-                      <ProfileAvatar userId={p.id || ''} defaultAvatar={p.avatar} name={p.name || 'Guest'} className="w-10 h-10 rounded-full object-cover border border-gray-700 shrink-0" />
+                      <ProfileAvatar userId={p.id} defaultAvatar={p.avatar} name={p.name} className="w-10 h-10 rounded-full object-cover border border-gray-700 shrink-0" />
                     ) : (
                       <div className="w-10 h-10 rounded-full bg-blue-500/20 flex items-center justify-center text-blue-400 font-bold shrink-0">
                         {((p?.name || 'U')[0] || 'U').toUpperCase()}
@@ -1461,7 +1354,7 @@ const Cinema: React.FC = () => {
                         {p.name || 'Guest'}
                         {p.id === currentUser?.id && <span className="text-[10px] bg-blue-500/20 text-blue-400 px-1.5 py-0.5 rounded font-normal">You</span>}
                       </p>
-                      <p className="text-[11px] text-gray-400 truncate">ID: {p.id || 'N/A'}</p>
+                      <p className="text-[11px] text-gray-400 truncate">ID: {p.id}</p>
                     </div>
                   </div>
                   <span className={`text-[11px] font-bold px-2.5 py-1 rounded-full uppercase tracking-wider shrink-0 ${p.isHost ? 'bg-blue-500/20 text-blue-400 border border-blue-500/30' : 'bg-gray-800 text-gray-300'}`}>
@@ -1510,7 +1403,7 @@ const Cinema: React.FC = () => {
                   fs: 0,
                   playsinline: 1,
                   enablejsapi: 1,
-                  origin: (typeof window !== 'undefined' && window.location.origin && window.location.origin !== 'null' && !window.location.origin.startsWith('file:')) ? window.location.origin : undefined
+                  origin: window.location.origin
                 }
               }}
               className="absolute inset-0 w-full h-full pointer-events-auto"
@@ -1601,30 +1494,23 @@ const Cinema: React.FC = () => {
 
       {/* 3. CHAT AREA */}
       <div id="chat-container" className="flex-1 bg-black overflow-y-auto p-4 flex flex-col-reverse gap-3 scroll-smooth">
-        {chatMessages.filter(Boolean).map(msg => {
-          const senderId = msg.sender?.id || '';
-          const senderName = msg.sender?.name || 'User';
-          const senderAvatar = msg.sender?.avatar || undefined;
-          const isSenderMe = Boolean(senderId && currentUser?.id && senderId === currentUser.id);
-
-          return (
-            <div key={msg.id} className="flex items-start gap-2 max-w-[85%] fade-in slide-in-from-bottom-2 animate-in duration-300 relative group">
-              <ProfileAvatar userId={senderId} defaultAvatar={senderAvatar} name={senderName} className="w-8 h-8 rounded-full border border-gray-800 shrink-0 mt-1" />
-              <div className="bg-gray-900 px-4 py-2.5 rounded-2xl rounded-tl-none border border-gray-800">
-                <p className="text-[11px] font-bold text-gray-400 mb-0.5">{senderName}</p>
-                {msg.text && <p className="text-sm text-gray-100 break-words">{msg.text}</p>}
-                {msg.imageUrl && (
-                  <img src={msg.imageUrl} className="mt-2 rounded-xl max-w-full max-h-48 object-cover border border-gray-700" alt="Shared in chat" />
-                )}
-              </div>
-              {(isSenderMe || isHost) && (
-                <button onClick={() => deleteMessage(msg.id)} className="opacity-0 group-hover:opacity-100 p-2 text-gray-500 hover:text-red-500 transition-all self-center shrink-0">
-                  <Trash2 size={16} />
-                </button>
+        {chatMessages.map(msg => (
+          <div key={msg.id} className="flex items-start gap-2 max-w-[85%] fade-in slide-in-from-bottom-2 animate-in duration-300 relative group">
+            <ProfileAvatar userId={msg.sender.id || ''} defaultAvatar={msg.sender.avatar || undefined} name={msg.sender.name} className="w-8 h-8 rounded-full border border-gray-800 shrink-0 mt-1" />
+            <div className="bg-gray-900 px-4 py-2.5 rounded-2xl rounded-tl-none border border-gray-800">
+              <p className="text-[11px] font-bold text-gray-400 mb-0.5">{msg.sender.name}</p>
+              {msg.text && <p className="text-sm text-gray-100 break-words">{msg.text}</p>}
+              {msg.imageUrl && (
+                <img src={msg.imageUrl} className="mt-2 rounded-xl max-w-full max-h-48 object-cover border border-gray-700" alt="Shared in chat" />
               )}
             </div>
-          );
-        })}
+            {(msg.sender.id === currentUser?.id || isHost) && (
+              <button onClick={() => deleteMessage(msg.id)} className="opacity-0 group-hover:opacity-100 p-2 text-gray-500 hover:text-red-500 transition-all self-center shrink-0">
+                <Trash2 size={16} />
+              </button>
+            )}
+          </div>
+        ))}
       </div>
 
       {/* 4. BOTTOM BAR */}
@@ -1698,64 +1584,4 @@ const Cinema: React.FC = () => {
   );
 };
 
-// Safe Error Boundary for Cinema to prevent white screen crashes
-class CinemaErrorBoundary extends React.Component<{ children: React.ReactNode }, { hasError: boolean }> {
-  constructor(props: { children: React.ReactNode }) {
-    super(props);
-    this.state = { hasError: false };
-  }
-
-  static getDerivedStateFromError() {
-    return { hasError: true };
-  }
-
-  componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
-    console.error('[Cinema] Caught unexpected rendering error in Cinema:', error, errorInfo);
-    try {
-      sessionStorage.removeItem('active_room_code');
-      sessionStorage.removeItem('active_room_type');
-      sessionStorage.removeItem('active_room_is_host');
-    } catch (e) {}
-  }
-
-  handleReset = () => {
-    try {
-      sessionStorage.removeItem('active_room_code');
-      sessionStorage.removeItem('active_room_type');
-      sessionStorage.removeItem('active_room_is_host');
-    } catch (e) {}
-    this.setState({ hasError: false });
-    window.location.href = '/cinema';
-  };
-
-  render() {
-    if (this.state.hasError) {
-      return (
-        <div className="flex flex-col items-center justify-center min-h-[70vh] p-6 text-center bg-black text-white">
-          <div className="w-16 h-16 rounded-full bg-red-500/20 text-red-400 flex items-center justify-center mb-4">
-            <Video size={32} />
-          </div>
-          <h2 className="text-xl font-bold mb-2">Cinema Session Reset</h2>
-          <p className="text-gray-400 text-sm max-w-md mb-6">
-            A temporary display error occurred. Your cinema session has been safely refreshed.
-          </p>
-          <button
-            onClick={this.handleReset}
-            className="px-6 py-2.5 bg-[#1877F2] text-white rounded-full font-bold hover:bg-blue-600 transition shadow-lg"
-          >
-            Return to Cinema Lobby
-          </button>
-        </div>
-      );
-    }
-    return this.props.children;
-  }
-}
-
-const SafeCinema: React.FC = () => (
-  <CinemaErrorBoundary>
-    <Cinema />
-  </CinemaErrorBoundary>
-);
-
-export default SafeCinema;
+export default Cinema;

@@ -101,13 +101,7 @@ const Register: React.FC = () => {
       return;
     }
 
-    if (formData.password.length < 6) {
-      setError('Password must be at least 6 characters long');
-      setLoading(false);
-      return;
-    }
-
-    const usernameLower = formData.username.trim().toLowerCase();
+    const usernameLower = formData.username.toLowerCase();
 
     // Check for existing user
     let querySnapshot;
@@ -121,9 +115,13 @@ const Register: React.FC = () => {
       }
     } catch (dbError) {
       console.warn("Firestore lookup failed during registration (quota?):", dbError);
+      // We will proceed anyway, but there is a risk of duplicate usernames if the quota is hit.
+      // Usually, Firebase Auth will stop duplicates on email.
     }
 
     try {
+      // In Firebase email auth is required. We'll construct a mock email if they don't provide one, or throw error.
+      // Easiest is to construct a mock email for purely username based accounts:
       const fakeEmail = `${usernameLower}@nextmedia.app`;
       
       const result = await createUserWithEmailAndPassword(auth, fakeEmail, formData.password);
@@ -132,6 +130,7 @@ const Register: React.FC = () => {
       
       const newProfile = {
           username: usernameLower,
+          password: formData.password, // Optional backup for legacy reasons
           email: fakeEmail,
           display_name: formData.lastName ? `${formData.firstName} ${formData.lastName}` : formData.firstName,
           bio: bio,
@@ -156,6 +155,7 @@ const Register: React.FC = () => {
           username: usernameLower,
           display_name: newProfile.display_name,
           email: fakeEmail,
+          password: formData.password,
           avatar_url: newProfile.avatar_url
         };
         const idx = accounts.findIndex((a: any) => a.id === newAcc.id);
@@ -171,11 +171,7 @@ const Register: React.FC = () => {
       
       navigate('/');
     } catch (err: any) {
-      if (err.code === 'auth/network-request-failed') {
-        setError('Network error: Please check your internet connection and disable ad-blockers.');
-      } else {
-        setError(err.message || 'Registration failed');
-      }
+      setError(err.message || 'Registration failed');
     } finally {
       setLoading(false);
     }
@@ -271,15 +267,6 @@ const Register: React.FC = () => {
           <Link to="/login" className="text-gray-400 text-center mt-4 text-sm hover:text-white font-bold transition-colors">
             Already have an account? Log in
           </Link>
-
-          <button
-            type="button"
-            onClick={() => navigate('/')}
-            className="w-full text-center text-sm font-bold text-gray-400 hover:text-white mt-2 py-1 transition-colors flex items-center justify-center gap-1.5"
-          >
-            <span>Explore Next as Guest</span>
-            <span className="text-[#1877F2]">→</span>
-          </button>
         </form>
       </div>
     </div>
