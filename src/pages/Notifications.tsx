@@ -9,8 +9,7 @@ import { useGlobalStore } from '@/store/useGlobalStore';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ProfileAvatar } from '@/components/ProfileAvatar';
-import { formatTime, getSafeMessagePreview } from '@/lib/utils';
-import { safeLocalGet, safeLocalSet } from '@/lib/safeStorage';
+import { formatTime, getSafeMessagePreview, safeLocalGet, safeLocalSet } from '@/lib/utils';
 
 const Notifications: React.FC = () => {
   const { currentUser } = useAuth();

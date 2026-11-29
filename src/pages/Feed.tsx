@@ -15,7 +15,6 @@ const CameraCapture = lazy(() => import('@/components/MediaTools').then(m => ({ 
 const MediaEditor = lazy(() => import('@/components/MediaTools').then(m => ({ default: m.MediaEditor })));
 
 import PostCard from '@/components/PostCard';
-import AdSenseAd from '@/components/AdSenseAd';
 import { getPosterUrl, optimizeCloudinaryUrl, parseDate } from '@/lib/utils';
 
 import { useUpload } from '@/contexts/UploadContext';
@@ -941,12 +940,6 @@ const Feed: React.FC = () => {
                   post={post} 
                   onObserve={handleObserve}
                 />
-                {(index + 1) % 5 === 0 && (
-                  <AdSenseAd 
-                    key={`ad-${post.id}-${Math.floor((index + 1) / 5) % 2 === 1 ? 'infeed' : 'display'}`}
-                    slotType={Math.floor((index + 1) / 5) % 2 === 1 ? 'infeed' : 'display'} 
-                  />
-                )}
               </div>
             ))}
             {visibleCount < filteredPosts.length && (

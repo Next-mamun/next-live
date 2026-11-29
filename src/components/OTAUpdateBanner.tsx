@@ -9,7 +9,7 @@ import {
   safeSessionGet,
   safeSessionRemove,
   safeSessionSet,
-} from '@/lib/safeStorage';
+} from '@/lib/utils';
 
 const AUTO_UPDATE_SECONDS = 10;
 

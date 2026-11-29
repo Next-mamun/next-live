@@ -1,4 +1,8 @@
 {
+  "framework": "vite",
+  "installCommand": "npm install --legacy-peer-deps",
+  "buildCommand": "vite build",
+  "outputDirectory": "dist",
   "headers": [
     {
       "source": "/(.*)",
@@ -57,7 +61,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!api/|\\.well-known/|assets/|playstore/|sw\\.js|workbox-|version\\.json|manifest\\.json|sitemap\\.xml|robots\\.txt|ads\\.txt|google.*\\.html|favicon.*|pwa-.*|apple-touch-icon\\.png|maskable-icon.*|.*\\.(?:png|jpg|jpeg|svg|ico|webp|glb)$).*)",
+      "source": "/((?!api/|\\.well-known/|assets/|playstore/|sw\\.js|workbox-|version\\.json|manifest\\.json|sitemap\\.xml|robots\\.txt|ads\\.txt|google.*\\.html|favicon|pwa-|apple-touch-icon|maskable-icon|.*\\.png|.*\\.jpg|.*\\.jpeg|.*\\.svg|.*\\.ico|.*\\.webp|.*\\.glb).*)",
       "destination": "/index.html"
     }
   ]

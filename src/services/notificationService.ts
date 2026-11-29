@@ -3,8 +3,7 @@ import { toast } from 'sonner';
 import { messaging, db, auth } from '@/lib/firebase';
 import { getToken } from 'firebase/messaging';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { normalizeAppRoute } from '@/lib/utils';
-import { safeLocalGet, safeLocalRemove, safeLocalSet } from '@/lib/safeStorage';
+import { normalizeAppRoute, safeLocalGet, safeLocalRemove, safeLocalSet } from '@/lib/utils';
 
 const PENDING_FCM_TOKEN_KEY = 'pending_android_fcm_token';
 const MSG_ALERTS_KEY = 'next_media_msg_alerts';

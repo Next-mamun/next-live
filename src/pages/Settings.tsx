@@ -34,7 +34,7 @@ import {
   safeLocalGet,
   safeLocalSet,
   safeSessionClear,
-} from '@/lib/safeStorage';
+} from '@/lib/utils';
 
 const NextoRobot3D = lazy(() => import('@/components/NextoRobot3D'));
 import {
@@ -53,7 +53,7 @@ import {
   RobotEmoteBounceStyle,
   RobotEmoteEyeExpression,
   saveCustomNextoEmotes,
-} from '@/lib/nextoConfig';
+} from '@/lib/nextoEmotes';
 import { ProfileAvatar } from '@/components/ProfileAvatar';
 import { useContentFilter } from '@/hooks/useContentFilter';
 import ConfirmDialog from '@/components/ConfirmDialog';

@@ -2,7 +2,7 @@ import { supabase } from './supabase';
 import { db } from './firebase';
 import { addDoc, collection, deleteDoc, doc, getDoc, getDocs, limit, query, updateDoc, where } from 'firebase/firestore';
 import { localDB } from './dexie';
-import { safeLocalGet, safeLocalSet } from './safeStorage';
+import { safeLocalGet, safeLocalSet } from './utils';
 
 const toIsoStringSafe = (val: any): string => {
   if (!val) return new Date().toISOString();

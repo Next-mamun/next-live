@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   getCachedNextoPosterSync,
   NextoRobotMode,
-} from '@/lib/nextoConfig';
+} from '@/lib/nextoEmotes';
 import { useTheme } from '@/contexts/AuthContext';
 
 interface NextoRobotStaticProps {

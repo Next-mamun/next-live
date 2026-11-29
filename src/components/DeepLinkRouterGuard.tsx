@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useCallback, useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { normalizeAppRoute } from '@/lib/utils';
-import { safeSessionGet, safeSessionSet } from '@/lib/safeStorage';
+import { normalizeAppRoute, safeSessionGet, safeSessionSet } from '@/lib/utils';
 
 interface DeepLinkRouterGuardProps {
   children: React.ReactNode;

@@ -3,7 +3,7 @@ import { Link, useLocation } from 'react-router-dom';
 import { Home, PlusSquare, MessageCircle, User, Users, BookOpen } from 'lucide-react';
 import { useAuth, useTheme } from '@/contexts/AuthContext';
 import { useGlobalStore } from '@/store/useGlobalStore';
-import { safeLocalSet } from '@/lib/safeStorage';
+import { safeLocalSet } from '@/lib/utils';
 
 const BottomNav: React.FC = () => {
   const location = useLocation();

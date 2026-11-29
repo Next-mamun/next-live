@@ -16,7 +16,7 @@ import { redis } from '@/lib/redis';
 import { db } from '../lib/firebase';
 import { collection, addDoc } from 'firebase/firestore';
 import { dualWriteMessage } from '@/lib/dbHelper';
-import { safeRandomUUID } from '@/lib/safeStorage';
+import { safeRandomUUID } from '@/lib/utils';
 import { supabase } from '@/lib/supabase';
 import {
   syncProfileToSupabase,

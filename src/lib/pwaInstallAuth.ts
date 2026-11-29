@@ -1,6 +1,6 @@
 import { auth } from '@/lib/firebase';
 import { signOut } from 'firebase/auth';
-import { safeLocalGet, safeLocalRemove, safeLocalSet } from '@/lib/safeStorage';
+import { safeLocalGet, safeLocalRemove, safeLocalSet } from '@/lib/utils';
 
 export const AUTO_LOGIN_REINSTALL_KEY = 'next_auto_login_reinstall';
 const PWA_INSTALLED_KEY = 'next_pwa_installed';
