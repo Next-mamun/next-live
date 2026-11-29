@@ -243,21 +243,20 @@ export function normalizeAppRoute(rawUrl?: string | null): string {
     return '/';
   }
 
-  const unwrapParsed = (parsed: URL, isCustomScheme = false): string => {
-    // Support hash routes like https://next-nexto.vercel.app/#/post/123
-    if (parsed.pathname === '/' && parsed.hash && parsed.hash.startsWith('#/')) {
-      const hashRoute = parsed.hash.slice(1);
-      try {
-        const inner = new URL(hashRoute, 'https://next-nexto.vercel.app');
-        inner.searchParams.delete('fallback');
-        inner.searchParams.delete('_bust');
-        inner.searchParams.delete('openApp');
-        const innerQs = inner.searchParams.toString();
-        const safeInnerPath = inner.pathname.startsWith('//') ? '/' : inner.pathname;
-        return `${safeInnerPath}${innerQs ? `?${innerQs}` : ''}${inner.hash || ''}` || '/';
-      } catch {}
+  try {
+    if (trimmed.startsWith('/')) {
+      if (trimmed.startsWith('//')) return '/';
+      const parsed = new URL(trimmed, 'https://next-nexto.vercel.app');
+      parsed.searchParams.delete('fallback');
+      parsed.searchParams.delete('_bust');
+      const qs = parsed.searchParams.toString();
+      const safePath = parsed.pathname.startsWith('//') ? '/' : parsed.pathname;
+      return `${safePath}${qs ? `?${qs}` : ''}${parsed.hash || ''}` || '/';
     }
 
+    // Handle https://, http://, or custom scheme like next://messages?user=123 or app://post/456
+    const parsed = new URL(trimmed);
+    const isCustomScheme = parsed.protocol !== 'http:' && parsed.protocol !== 'https:';
     let pathname = parsed.pathname || '/';
     if (isCustomScheme && parsed.host) {
       pathname = `/${parsed.host}${pathname === '/' ? '' : pathname}`;
@@ -265,107 +264,14 @@ export function normalizeAppRoute(rawUrl?: string | null): string {
     if (!pathname.startsWith('/') || pathname.startsWith('//')) {
       pathname = '/';
     }
-
     parsed.searchParams.delete('fallback');
     parsed.searchParams.delete('_bust');
-    parsed.searchParams.delete('openApp');
     const qs = parsed.searchParams.toString();
-    const safeHash = parsed.hash && !parsed.hash.startsWith('#/') ? parsed.hash : '';
-    return `${pathname}${qs ? `?${qs}` : ''}${safeHash}` || '/';
-  };
-
-  try {
-    if (trimmed.startsWith('/')) {
-      if (trimmed.startsWith('//')) return '/';
-      return unwrapParsed(new URL(trimmed, 'https://next-nexto.vercel.app'), false);
-    }
-
-    if (trimmed.startsWith('#/')) {
-      return unwrapParsed(new URL(trimmed.slice(1), 'https://next-nexto.vercel.app'), false);
-    }
-
-    // Handle https://, http://, or custom scheme like next://messages?user=123 or app://post/456
-    const parsed = new URL(trimmed);
-    const isCustomScheme = parsed.protocol !== 'http:' && parsed.protocol !== 'https:';
-    return unwrapParsed(parsed, isCustomScheme);
+    return `${pathname}${qs ? `?${qs}` : ''}${parsed.hash || ''}` || '/';
   } catch {
     const safe = trimmed.startsWith('/') && !trimmed.startsWith('//') ? trimmed : '/';
     return safe;
   }
 }
-
-export function safeLocalGet(key: string): string | null {
-  try {
-    return typeof window !== 'undefined' && window.localStorage ? window.localStorage.getItem(key) : null;
-  } catch {
-    return null;
-  }
-}
-
-export function safeLocalSet(key: string, value: string): void {
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(key, value);
-    }
-  } catch {}
-}
-
-export function safeLocalRemove(key: string): void {
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.removeItem(key);
-    }
-  } catch {}
-}
-
-export function safeLocalClear(): void {
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.clear();
-    }
-  } catch {}
-}
-
-export function safeSessionGet(key: string): string | null {
-  try {
-    return typeof window !== 'undefined' && window.sessionStorage ? window.sessionStorage.getItem(key) : null;
-  } catch {
-    return null;
-  }
-}
-
-export function safeSessionSet(key: string, value: string): void {
-  try {
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      window.sessionStorage.setItem(key, value);
-    }
-  } catch {}
-}
-
-export function safeSessionRemove(key: string): void {
-  try {
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      window.sessionStorage.removeItem(key);
-    }
-  } catch {}
-}
-
-export function safeSessionClear(): void {
-  try {
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      window.sessionStorage.clear();
-    }
-  } catch {}
-}
-
-export function safeRandomUUID(): string {
-  try {
-    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-      return crypto.randomUUID();
-    }
-  } catch {}
-  return `uuid-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
 
 

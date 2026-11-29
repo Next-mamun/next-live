@@ -171,40 +171,10 @@ const resilientSupabaseFetch: typeof fetch = async (input, init) => {
   }
 };
 
-const memoryStorageFallback = new Map<string, string>();
-
-const safeAuthStorage = {
-  getItem: (key: string): string | null => {
-    try {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        return window.localStorage.getItem(key);
-      }
-    } catch {}
-    return memoryStorageFallback.get(key) ?? null;
-  },
-  setItem: (key: string, value: string): void => {
-    memoryStorageFallback.set(key, value);
-    try {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.setItem(key, value);
-      }
-    } catch {}
-  },
-  removeItem: (key: string): void => {
-    memoryStorageFallback.delete(key);
-    try {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.removeItem(key);
-      }
-    } catch {}
-  },
-};
-
 export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
   auth: {
     persistSession: true,
     autoRefreshToken: true,
-    storage: safeAuthStorage,
   },
   global: {
     fetch: resilientSupabaseFetch,

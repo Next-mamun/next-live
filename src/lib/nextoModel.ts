@@ -3,12 +3,13 @@ import { GLTFLoader, GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 
 export * from './nextoEmotes';
-import {
-  DEFAULT_ROBOT_BRIGHTNESS,
-  getCachedNextoPosterSync,
-  MAX_ROBOT_BRIGHTNESS,
-  MIN_ROBOT_BRIGHTNESS,
-} from './nextoEmotes';
+
+export type NextoRobotMode = '3d' | '2d';
+export const DEFAULT_ROBOT_MODE: NextoRobotMode = '3d';
+
+export const MIN_ROBOT_BRIGHTNESS = 60;
+export const MAX_ROBOT_BRIGHTNESS = 155;
+export const DEFAULT_ROBOT_BRIGHTNESS = MAX_ROBOT_BRIGHTNESS;
 
 export const NEXTO_POSTER_CACHE_KEY = 'nexto_3d_poster_v1';
 
@@ -320,9 +321,24 @@ export function buildRiggedNextoRobot(root: THREE.Object3D): NextoRiggedParts {
   };
 }
 
+let staticSnapshotCache: string | null = null;
 let staticSnapshotPromise: Promise<string | null> | null = null;
 
+export function getCachedNextoPosterSync(): string | null {
+  if (staticSnapshotCache) return staticSnapshotCache;
+  if (typeof window === 'undefined') return null;
+  try {
+    const cached = localStorage.getItem(NEXTO_POSTER_CACHE_KEY);
+    if (cached && cached.startsWith('data:image/')) {
+      staticSnapshotCache = cached;
+      return cached;
+    }
+  } catch {}
+  return null;
+}
+
 export function saveCachedNextoPoster(dataUrl: string): void {
+  staticSnapshotCache = dataUrl;
   if (typeof window === 'undefined') return;
   try {
     localStorage.setItem(NEXTO_POSTER_CACHE_KEY, dataUrl);

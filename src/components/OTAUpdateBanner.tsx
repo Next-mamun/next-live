@@ -3,13 +3,6 @@ import { useLocation } from 'react-router-dom';
 import { RefreshCw, X, Sparkles } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { useGlobalStore } from '@/store/useGlobalStore';
-import {
-  safeLocalGet,
-  safeLocalSet,
-  safeSessionGet,
-  safeSessionRemove,
-  safeSessionSet,
-} from '@/lib/utils';
 
 const AUTO_UPDATE_SECONDS = 10;
 
@@ -25,27 +18,18 @@ export const OTAUpdateBanner: React.FC = () => {
   const { currentUser } = useAuth();
   const isChatOpen = useGlobalStore((state) => state.isChatOpen);
 
-  // Clean up cache-busting query params after reload so address bar stays tidy
+  // Clean up cache-busting query param after reload so address bar stays tidy
   useEffect(() => {
     try {
       const url = new URL(window.location.href);
-      let changed = false;
       if (url.searchParams.has('_v')) {
         url.searchParams.delete('_v');
-        changed = true;
-      }
-      if (url.searchParams.has('_bust')) {
-        url.searchParams.delete('_bust');
-        changed = true;
-      }
-      if (changed) {
         window.history.replaceState({}, '', url.pathname + url.search + url.hash);
       }
     } catch (_) {}
   }, []);
 
   const checkForUpdate = useCallback(async () => {
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     const now = Date.now();
     if (now - lastCheckRef.current < 15000 || isCheckingRef.current) {
       return;
@@ -85,20 +69,20 @@ export const OTAUpdateBanner: React.FC = () => {
       if (!remoteVersion) return;
 
       const runningVersion = ((import.meta as any).env?.VITE_APP_VERSION || '').trim();
-      const localVersion = runningVersion || safeLocalGet('app_version') || '';
+      const localVersion = runningVersion || localStorage.getItem('app_version') || '';
 
       // If we are already running the remote version, clear any old OTA flags and keep banner hidden
       if (localVersion && remoteVersion === localVersion) {
-        safeLocalSet('app_version', remoteVersion);
-        safeSessionRemove('ota_just_updated_version');
-        safeSessionRemove('ota_just_updated_at');
+        localStorage.setItem('app_version', remoteVersion);
+        sessionStorage.removeItem('ota_just_updated_version');
+        sessionStorage.removeItem('ota_just_updated_at');
         setNewVersion(null);
         return;
       }
 
       // Guard against infinite reload loop if user just clicked update for this version within last 25s
-      const justUpdatedVer = safeSessionGet('ota_just_updated_version');
-      const justUpdatedAt = Number(safeSessionGet('ota_just_updated_at') || '0');
+      const justUpdatedVer = sessionStorage.getItem('ota_just_updated_version');
+      const justUpdatedAt = Number(sessionStorage.getItem('ota_just_updated_at') || '0');
       if (justUpdatedVer === remoteVersion && now - justUpdatedAt < 25000) {
         return;
       }
@@ -112,7 +96,7 @@ export const OTAUpdateBanner: React.FC = () => {
           return remoteVersion;
         });
       } else if (runningVersion) {
-        safeLocalSet('app_version', runningVersion);
+        localStorage.setItem('app_version', runningVersion);
       }
     } catch (_) {
       // Silently ignore network errors
@@ -130,7 +114,7 @@ export const OTAUpdateBanner: React.FC = () => {
       } else {
         checkForUpdate();
       }
-    }, 4000);
+    }, 1500);
 
     const handleSwUpdateEvent = (ev: Event) => {
       const detail = (ev as CustomEvent)?.detail;
@@ -178,19 +162,19 @@ export const OTAUpdateBanner: React.FC = () => {
 
     try {
       // Record that we triggered update to this target version to prevent any re-prompt loop
-      safeSessionSet('ota_just_updated_version', newVersion);
-      safeSessionSet('ota_just_updated_at', String(Date.now()));
+      sessionStorage.setItem('ota_just_updated_version', newVersion);
+      sessionStorage.setItem('ota_just_updated_at', String(Date.now()));
       if (newVersion !== 'latest') {
-        safeLocalSet('app_version', newVersion);
+        localStorage.setItem('app_version', newVersion);
       }
 
       // 1. Clear Cache Storage (IndexedDB / Dexie / Auth remain untouched)
-      try {
-        if ('caches' in window && window.caches) {
+      if ('caches' in window && window.caches) {
+        try {
           const cacheKeys = await window.caches.keys();
           await Promise.all(cacheKeys.map((key) => window.caches.delete(key)));
-        }
-      } catch (_) {}
+        } catch (_) {}
+      }
 
       // 2. Activate waiting SW or unregister stale SWs
       if ('serviceWorker' in navigator) {

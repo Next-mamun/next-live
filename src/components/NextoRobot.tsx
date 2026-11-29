@@ -1,11 +1,10 @@
-import React, { useState, useRef, Suspense, lazy } from 'react';
+import React, { useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Maximize2, Minimize2, RefreshCw, Loader2 } from 'lucide-react';
 import { useTheme } from '@/contexts/AuthContext';
 import Draggable from 'react-draggable';
+import NextoRobot3D from './NextoRobot3D';
 import NextoRobotStatic, { NextoRobot2DSvg } from './NextoRobotStatic';
-
-const NextoRobot3D = lazy(() => import('./NextoRobot3D'));
 
 const NextoRobot: React.FC = () => {
   const {
@@ -86,17 +85,15 @@ const NextoRobot: React.FC = () => {
                 className="drop-shadow-lg cursor-pointer active:cursor-grabbing"
               />
             ) : (
-              <Suspense fallback={<NextoRobotStatic size={robotSize} />}>
-                <NextoRobot3D
-                  size={robotSize}
-                  brightness={robotBrightness}
-                  emote={robotEmote}
-                  emoteEnabled={robotEmoteEnabled}
-                  emoteNonce={robotEmoteNonce}
-                  animationsEnabled={animationsEnabled}
-                  lookTarget={lookTarget}
-                />
-              </Suspense>
+              <NextoRobot3D
+                size={robotSize}
+                brightness={robotBrightness}
+                emote={robotEmote}
+                emoteEnabled={robotEmoteEnabled}
+                emoteNonce={robotEmoteNonce}
+                animationsEnabled={animationsEnabled}
+                lookTarget={lookTarget}
+              />
             )}
           </motion.div>
         </div>

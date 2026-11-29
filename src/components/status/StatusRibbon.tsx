@@ -1,4 +1,4 @@
-import React, { useMemo, useState, Suspense, lazy } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Plus,
   Camera,
@@ -21,12 +21,9 @@ import {
   saveStatusPrivacy,
 } from '@/services/statusService';
 import { useActiveStatuses } from '@/hooks/useActiveStatuses';
+import { StatusCreatorModal } from './StatusCreatorModal';
 import { StatusViewerModal } from './StatusViewerModal';
 import { StatusPrivacyModal } from './StatusPrivacyModal';
-
-const StatusCreatorModal = lazy(() =>
-  import('./StatusCreatorModal').then((m) => ({ default: m.StatusCreatorModal }))
-);
 
 interface StatusRibbonProps {
   variant?: 'ribbon' | 'list';
@@ -368,16 +365,12 @@ export const StatusRibbon: React.FC<StatusRibbonProps> = ({ variant = 'ribbon' }
         )}
 
         {/* Modals */}
-        {creatorOpen && (
-          <Suspense fallback={null}>
-            <StatusCreatorModal
-              isOpen={creatorOpen}
-              initialMode={creatorMode}
-              onClose={() => setCreatorOpen(false)}
-              onCreated={() => refetch()}
-            />
-          </Suspense>
-        )}
+        <StatusCreatorModal
+          isOpen={creatorOpen}
+          initialMode={creatorMode}
+          onClose={() => setCreatorOpen(false)}
+          onCreated={() => refetch()}
+        />
         <StatusViewerModal
           isOpen={viewerOpen}
           groups={groups}
@@ -581,16 +574,12 @@ export const StatusRibbon: React.FC<StatusRibbonProps> = ({ variant = 'ribbon' }
         )}
       </div>
 
-      {creatorOpen && (
-        <Suspense fallback={null}>
-          <StatusCreatorModal
-            isOpen={creatorOpen}
-            initialMode={creatorMode}
-            onClose={() => setCreatorOpen(false)}
-            onCreated={() => refetch()}
-          />
-        </Suspense>
-      )}
+      <StatusCreatorModal
+        isOpen={creatorOpen}
+        initialMode={creatorMode}
+        onClose={() => setCreatorOpen(false)}
+        onCreated={() => refetch()}
+      />
       <StatusViewerModal
         isOpen={viewerOpen}
         groups={groups}

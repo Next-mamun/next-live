@@ -2,8 +2,8 @@ import React from 'react';
 import { toast } from 'sonner';
 import { messaging, db, auth } from '@/lib/firebase';
 import { getToken } from 'firebase/messaging';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { normalizeAppRoute, safeLocalGet, safeLocalRemove, safeLocalSet } from '@/lib/utils';
+import { doc, updateDoc, getDoc, setDoc } from 'firebase/firestore';
+import { normalizeAppRoute } from '@/lib/utils';
 
 const PENDING_FCM_TOKEN_KEY = 'pending_android_fcm_token';
 const MSG_ALERTS_KEY = 'next_media_msg_alerts';
@@ -11,19 +11,25 @@ const MENTION_ALERTS_KEY = 'next_media_mention_alerts';
 const shownNotifKeys = new Map<string, number>();
 
 export const isMessageAlertsEnabled = (): boolean => {
-  const val = safeLocalGet(MSG_ALERTS_KEY);
-  return val !== 'false';
+  try {
+    return localStorage.getItem(MSG_ALERTS_KEY) !== 'false';
+  } catch {
+    return true;
+  }
 };
 
 export const isMentionAlertsEnabled = (): boolean => {
-  const val = safeLocalGet(MENTION_ALERTS_KEY);
-  return val !== 'false';
+  try {
+    return localStorage.getItem(MENTION_ALERTS_KEY) !== 'false';
+  } catch {
+    return true;
+  }
 };
 
 const getActiveUserIdFallback = (): string | null => {
   if (auth.currentUser?.uid) return auth.currentUser.uid;
   try {
-    const saved = safeLocalGet('next_media_user');
+    const saved = localStorage.getItem('next_media_user');
     if (saved) {
       const parsed = JSON.parse(saved);
       if (parsed?.id) return String(parsed.id);
@@ -51,21 +57,22 @@ export const shouldShowNotificationOnce = (dedupeKey?: string | null): boolean =
 
 export const updateFCMTokenInDb = async (token: string, explicitUserId?: string) => {
   if (!token || typeof token !== 'string') return;
-  const cleanToken = token.trim();
-  if (!cleanToken) return;
-
   const uid = explicitUserId || getActiveUserIdFallback();
   if (!uid) {
-    safeLocalSet(PENDING_FCM_TOKEN_KEY, cleanToken);
+    try {
+      localStorage.setItem(PENDING_FCM_TOKEN_KEY, token);
+    } catch (_) {}
     return;
   }
 
-  safeLocalRemove(PENDING_FCM_TOKEN_KEY);
+  try {
+    localStorage.removeItem(PENDING_FCM_TOKEN_KEY);
+  } catch (_) {}
 
   if (auth.currentUser?.uid === uid) {
     try {
       await setDoc(doc(db, 'profiles', uid), {
-        fcm_token: cleanToken,
+        fcm_token: token,
         updated_at: new Date().toISOString()
       }, { merge: true });
     } catch (err) {
@@ -75,34 +82,13 @@ export const updateFCMTokenInDb = async (token: string, explicitUserId?: string)
 
   try {
     const { syncProfileToSupabase } = await import('@/lib/profileSync');
-    await syncProfileToSupabase({ id: uid, fcm_token: cleanToken });
+    await syncProfileToSupabase({ id: uid, fcm_token: token });
   } catch (_) {}
 };
 
 export const flushPendingFCMToken = async (userId?: string) => {
   try {
-    if (typeof window !== 'undefined') {
-      const queued: string[] = Array.isArray((window as any).__PENDING_ANDROID_FCM_TOKENS)
-        ? (window as any).__PENDING_ANDROID_FCM_TOKENS.splice(0)
-        : [];
-      for (const tok of queued) {
-        if (tok && typeof tok === 'string') {
-          await updateFCMTokenInDb(tok, userId);
-        }
-      }
-
-      const bridge = (window as any).AndroidApp;
-      if (bridge && typeof bridge.getFCMToken === 'function') {
-        try {
-          const nativeToken = bridge.getFCMToken();
-          if (nativeToken && typeof nativeToken === 'string') {
-            await updateFCMTokenInDb(nativeToken, userId);
-          }
-        } catch (_) {}
-      }
-    }
-
-    const pending = safeLocalGet(PENDING_FCM_TOKEN_KEY);
+    const pending = localStorage.getItem(PENDING_FCM_TOKEN_KEY);
     if (pending) {
       await updateFCMTokenInDb(pending, userId);
     }
@@ -110,25 +96,14 @@ export const flushPendingFCMToken = async (userId?: string) => {
 };
 
 // Global callback for Android native code to pass the token back
-if (typeof window !== 'undefined') {
-  (window as any).setAndroidFCMToken = (token: string) => {
-    console.log('Received native FCM token from Android WebView');
-    updateFCMTokenInDb(token);
-  };
-
-  if (Array.isArray((window as any).__PENDING_ANDROID_FCM_TOKENS) && (window as any).__PENDING_ANDROID_FCM_TOKENS.length > 0) {
-    const earlyTokens = (window as any).__PENDING_ANDROID_FCM_TOKENS.splice(0);
-    for (const t of earlyTokens) {
-      if (t && typeof t === 'string') {
-        updateFCMTokenInDb(t);
-      }
-    }
-  }
-}
+(window as any).setAndroidFCMToken = (token: string) => {
+  console.log('Received native FCM token from Android WebView');
+  updateFCMTokenInDb(token);
+};
 
 export const requestNotificationPermission = async () => {
-  // Check if running inside our Android WebView with a JavascriptInterface named "AndroidApp"
-  if (typeof window !== 'undefined' && (window as any).AndroidApp && typeof (window as any).AndroidApp.requestPushPermission === 'function') {
+  // Check if running inside our specific Android WebView with a JavascriptInterface named "AndroidApp"
+  if ((window as any).AndroidApp && typeof (window as any).AndroidApp.requestPushPermission === 'function') {
     console.log('Running in Android WebView. Requesting native push permission...');
     try {
       (window as any).AndroidApp.requestPushPermission();
@@ -201,7 +176,7 @@ const sanitizePushData = (data?: any): Record<string, string> => {
 export const sendPushNotification = async (token: string, title: string, body: string, data?: any, receiverId?: string) => {
   try {
     const { getAuthHeaders } = await import('@/lib/clientAuth');
-    const headers = await getAuthHeaders({ 'Content-Type': 'application/json' }, 3000);
+    const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
     const response = await fetch('/api/send-notification', {
       method: 'POST',
       headers,

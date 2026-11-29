@@ -287,7 +287,7 @@ async function startServer() {
     }
     try {
       const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: 'gemini-3.8-flash',
         contents: `Enhance the following social media post to make it more engaging and friendly, keeping it concise. Return only the improved post text without extra commentary.\n\nPost:\n${trimmedText}`,
       });
       return res.json({ text: response.text || trimmedText });
@@ -319,7 +319,7 @@ async function startServer() {
     }
     try {
       const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: 'gemini-3.8-flash',
         contents: `Create a funny and creative one-sentence bio for a social media user handle "${safeName}" for an app called Next. Output only one short sentence.`,
       });
       return res.json({ bio: (response.text || 'Just joined Next!').slice(0, 220) });

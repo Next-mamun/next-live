@@ -49,35 +49,6 @@ export default defineConfig(({ mode }) => {
         alias: {
           '@': path.resolve(__dirname, './src'),
         }
-      },
-      build: {
-        target: ['es2020', 'safari14', 'chrome87', 'firefox78', 'edge88'],
-        chunkSizeWarningLimit: 900,
-        rollupOptions: {
-          output: {
-            manualChunks(id) {
-              if (!id.includes('node_modules')) return;
-              if (id.includes('/react-dom/') || id.includes('/react/') || id.includes('/react-router')) {
-                return 'react-vendor';
-              }
-              if (id.includes('/firebase/') || id.includes('/@firebase/')) {
-                return 'firebase-vendor';
-              }
-              if (id.includes('/@supabase/')) {
-                return 'supabase-vendor';
-              }
-              if (id.includes('/three/')) {
-                return 'three-vendor';
-              }
-              if (id.includes('/lucide-react/') || id.includes('/motion/') || id.includes('/sonner/')) {
-                return 'ui-vendor';
-              }
-              if (id.includes('/@tanstack/') || id.includes('/dexie') || id.includes('/zustand') || id.includes('/idb-keyval')) {
-                return 'query-vendor';
-              }
-            }
-          }
-        }
       }
     };
 });

@@ -1,30 +1,10 @@
-import React, { useEffect, useRef, useCallback, useState } from 'react';
+import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { normalizeAppRoute, safeSessionGet, safeSessionSet } from '@/lib/utils';
+import { normalizeAppRoute } from '@/lib/utils';
 
 interface DeepLinkRouterGuardProps {
   children: React.ReactNode;
 }
-
-const DEEP_LINK_PREFIXES = ['/post/', '/reels', '/profile', '/messages', '/cinema', '/meet'];
-
-const shouldOfferAndroidAppOpen = (pathname: string): boolean => {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
-  if (safeSessionGet('next_dismiss_open_app') === '1') return false;
-  const ua = navigator.userAgent || '';
-  const isAndroid = /\bAndroid\b/i.test(ua);
-  const isWebView =
-    Boolean((window as any).AndroidApp) ||
-    /\bNextAndroid\b/i.test(ua) ||
-    /;\s*wv\b/i.test(ua) ||
-    /\bwv\b/i.test(ua) ||
-    document.referrer.includes('android-app://');
-  const isStandalone =
-    (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
-    Boolean((window.navigator as any).standalone);
-  if (!isAndroid || isWebView || isStandalone) return false;
-  return DEEP_LINK_PREFIXES.some((p) => pathname.startsWith(p));
-};
 
 const extractChatUserIdFromRoute = (route: string): string | null => {
   try {
@@ -41,42 +21,27 @@ const extractChatUserIdFromRoute = (route: string): string | null => {
   return null;
 };
 
-const resolveInitialDeepLink = (): string | null => {
-  try {
-    const url = new URL(window.location.href);
-    const paramTarget =
-      url.searchParams.get('deepLink') ||
-      url.searchParams.get('deeplink') ||
-      url.searchParams.get('route') ||
-      url.searchParams.get('path') ||
-      url.searchParams.get('url') ||
-      url.searchParams.get('link');
-
-    if (paramTarget) {
-      return normalizeAppRoute(paramTarget);
-    }
-
-    const rawPath = url.pathname === '/index.html' ? '/' : (url.pathname || '/');
-    return normalizeAppRoute(`${rawPath}${url.search}${url.hash}`);
-  } catch {
-    return null;
-  }
-};
-
 /**
  * DeepLinkRouterGuard
- *
+ * 
  * Ensures reliable cold-start & warm-start deep linking across Web, PWA, and Android WebView/App:
- * 1. Captures initial window.location (pathname, query params, hash) and syncs React Router cleanly.
- * 2. Flushes any deep links sent by Android native WebView before React finished mounting.
- * 3. Exposes global native-to-web deep link bridges (window.__handleDeepLink / window.handleDeepLink / next_deep_link).
- * 4. On Android browsers visiting shared deep-link sub-routes, offers a non-blocking user-gesture Open in App pill.
+ * 1. Captures initial window.location (pathname + search + hash) and syncs React Router cleanly.
+ * 2. Exposes global native-to-web deep link bridges (window.__handleDeepLink / window.handleDeepLink / next_deep_link).
+ * 3. Shows a brief resolving overlay inside the Android App WebView to prevent blank white flashes.
  */
 export const DeepLinkRouterGuard: React.FC<DeepLinkRouterGuardProps> = ({ children }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const hasResolvedRef = useRef(false);
-  const [showOpenAppBanner, setShowOpenAppBanner] = useState(false);
+
+  const isAndroidApp = typeof navigator !== 'undefined' && (
+    Boolean((window as any).AndroidApp) ||
+    navigator.userAgent.includes('Next') ||
+    navigator.userAgent.includes('wv') ||
+    /Android.*Version\/[0-9.]+/i.test(navigator.userAgent)
+  );
+
+  const [isResolving, setIsResolving] = useState<boolean>(() => isAndroidApp);
 
   const routeDeepLink = useCallback((rawUrl: string) => {
     const targetRoute = normalizeAppRoute(rawUrl);
@@ -93,7 +58,7 @@ export const DeepLinkRouterGuard: React.FC<DeepLinkRouterGuardProps> = ({ childr
     }
   }, [navigate]);
 
-  // Register global warm-start deep link handlers & flush early native deep links queued in index.html
+  // Register global warm-start deep link handlers for Android WebView / native shell
   useEffect(() => {
     const handleCustomEvent = (e: Event) => {
       const custom = e as CustomEvent;
@@ -105,14 +70,6 @@ export const DeepLinkRouterGuard: React.FC<DeepLinkRouterGuardProps> = ({ childr
     (window as any).handleDeepLink = routeDeepLink;
     window.addEventListener('next_deep_link', handleCustomEvent);
 
-    if (Array.isArray((window as any).__PENDING_DEEP_LINKS) && (window as any).__PENDING_DEEP_LINKS.length > 0) {
-      const lastPending = (window as any).__PENDING_DEEP_LINKS.pop();
-      (window as any).__PENDING_DEEP_LINKS.length = 0;
-      if (lastPending && typeof lastPending === 'string') {
-        routeDeepLink(lastPending);
-      }
-    }
-
     return () => {
       delete (window as any).__handleDeepLink;
       delete (window as any).handleDeepLink;
@@ -121,55 +78,59 @@ export const DeepLinkRouterGuard: React.FC<DeepLinkRouterGuardProps> = ({ childr
   }, [routeDeepLink]);
 
   useEffect(() => {
-    if (hasResolvedRef.current) return;
-    hasResolvedRef.current = true;
-    try {
-      const fullTarget = resolveInitialDeepLink();
-      const currentRouterTarget = `${location.pathname}${location.search}${location.hash}`;
-
-      if (fullTarget && fullTarget !== currentRouterTarget) {
-        navigate(fullTarget, { replace: true });
-      }
-    } catch (err) {
-      console.warn('[DeepLinkRouterGuard] Error normalizing initial route:', err);
+    if (!isAndroidApp) {
+      setIsResolving(false);
+      return;
     }
-  }, [navigate, location.pathname, location.search, location.hash]);
 
-  useEffect(() => {
-    setShowOpenAppBanner(shouldOfferAndroidAppOpen(location.pathname));
-  }, [location.pathname]);
+    if (!hasResolvedRef.current) {
+      hasResolvedRef.current = true;
+      try {
+        const rawPath = window.location.pathname || '/';
+        const rawSearch = window.location.search || '';
+        const rawHash = window.location.hash || '';
+        const fullTarget = normalizeAppRoute(`${rawPath}${rawSearch}${rawHash}`);
+        const currentRouterTarget = `${location.pathname}${location.search}${location.hash}`;
 
-  const currentHost = typeof window !== 'undefined' ? window.location.host : 'next-nexto.vercel.app';
-  const currentRelative = `${location.pathname}${location.search}${location.hash}`;
-  const fallbackHttps = `https://${currentHost}${currentRelative}${currentRelative.includes('?') ? '&' : '?'}fallback=1`;
-  const intentHref = `intent://${currentHost}${currentRelative}#Intent;scheme=https;package=next.isbest;S.browser_fallback_url=${encodeURIComponent(fallbackHttps)};end`;
+        if (fullTarget && fullTarget !== '/' && fullTarget !== currentRouterTarget) {
+          navigate(fullTarget, { replace: true });
+        }
+      } catch (err) {
+        console.warn('[DeepLinkRouterGuard] Error navigating to deep link:', err);
+      }
+    }
 
-  return (
-    <>
-      {children}
-      {showOpenAppBanner && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-[115] flex items-center gap-2 bg-white/95 dark:bg-zinc-900/95 border border-blue-200 dark:border-blue-800/60 shadow-lg rounded-full pl-3 pr-2 py-1.5 backdrop-blur-md">
-          <a
-            href={intentHref}
-            className="text-xs font-bold text-[#1877F2] hover:underline whitespace-nowrap"
-          >
-            Open in Next App
-          </a>
-          <button
-            type="button"
-            onClick={() => {
-              safeSessionSet('next_dismiss_open_app', '1');
-              setShowOpenAppBanner(false);
-            }}
-            aria-label="Dismiss"
-            className="w-5 h-5 rounded-full flex items-center justify-center text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 text-xs font-bold"
-          >
-            ×
-          </button>
+    const timer = setTimeout(() => {
+      setIsResolving(false);
+    }, 100);
+
+    return () => clearTimeout(timer);
+  }, [isAndroidApp, navigate, location.pathname, location.search, location.hash]);
+
+  if (isResolving) {
+    return (
+      <div 
+        id="deep-link-splash"
+        className="fixed inset-0 z-[99999] bg-[#f0f2f5] dark:bg-[#000000] flex flex-col items-center justify-center select-none"
+      >
+        <div className="flex flex-col items-center gap-4 animate-in fade-in zoom-in-95 duration-200">
+          <div className="relative flex items-center justify-center">
+            <div className="w-16 h-16 rounded-full border-4 border-gray-200 dark:border-gray-800 border-t-[#1877F2] animate-spin" />
+            <img
+              src="/Next-AppLogo.jpg"
+              alt="Next"
+              className="absolute w-11 h-11 rounded-full object-cover shadow-sm"
+            />
+          </div>
+          <p className="text-gray-600 dark:text-gray-300 font-bold text-sm tracking-wide animate-pulse">
+            Opening Next...
+          </p>
         </div>
-      )}
-    </>
-  );
+      </div>
+    );
+  }
+
+  return <>{children}</>;
 };
 
 export default DeepLinkRouterGuard;

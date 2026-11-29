@@ -50,28 +50,22 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   // Persistence: Load from localStorage on mount
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem('next_uploads');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          // Set all to paused on reload to allow user to resume
-          setUploads(parsed.map((u: any) => ({ ...u, status: u.status === 'success' ? 'success' : 'paused' })));
-        }
-      }
-    } catch (_) {}
+    const saved = localStorage.getItem('next_uploads');
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      // Set all to paused on reload to allow user to resume
+      setUploads(parsed.map((u: any) => ({ ...u, status: u.status === 'success' ? 'success' : 'paused' })));
+    }
   }, []);
 
   // Persistence: Save to localStorage on change
   useEffect(() => {
-    try {
-      const toSave = uploads.filter(u => u.status !== 'success');
-      if (toSave.length > 0) {
-        localStorage.setItem('next_uploads', JSON.stringify(toSave.map(({ file, ...rest }) => rest)));
-      } else {
-        localStorage.removeItem('next_uploads');
-      }
-    } catch (_) {}
+    const toSave = uploads.filter(u => u.status !== 'success');
+    if (toSave.length > 0) {
+      localStorage.setItem('next_uploads', JSON.stringify(toSave.map(({ file, ...rest }) => rest)));
+    } else {
+      localStorage.removeItem('next_uploads');
+    }
   }, [uploads]);
 
   const abortControllers = useRef<{ [key: string]: AbortController }>({});

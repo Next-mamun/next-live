@@ -6,19 +6,6 @@ import { localDB, saveLocalConversation } from './dexie';
 const DB_SWITCH_KEY = 'next_media_db_fallback';
 const DB_SWITCH_EXPIRY = 2 * 60 * 1000; // 2 minutes temporary fallback only
 
-const safeUuid = (): string => {
-  try {
-    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-      return crypto.randomUUID();
-    }
-  } catch {}
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-    const r = (Math.random() * 16) | 0;
-    const v = c === 'x' ? r : (r & 0x3) | 0x8;
-    return v.toString(16);
-  });
-};
-
 export const getActiveDB = (): 'firebase' | 'supabase' => {
   try {
     const data = localStorage.getItem(DB_SWITCH_KEY);
@@ -78,7 +65,7 @@ export const dualWritePost = async (postData: any) => {
 
     const userId = postData.user_id || postData.userId;
     const basePayload: Record<string, any> = {
-      id: postRef?.id || safeUuid(),
+      id: postRef?.id || crypto.randomUUID(),
       user_id: userId,
       content: postData.content || '',
       media_url: postData.media_url || postData.image_url || postData.video_url || null,
@@ -109,7 +96,7 @@ export const dualWritePost = async (postData: any) => {
  * Writes a chat message directly to Dexie (instant local cache) and Supabase `messages` (100% Supabase, no Firestore).
  */
 export const writeSupabaseMessage = async (messageData: any) => {
-  const msgRefId = messageData.id || safeUuid();
+  const msgRefId = messageData.id || crypto.randomUUID();
 
   let createdAtStr = new Date().toISOString();
   if (messageData.created_at && typeof messageData.created_at === 'string') {

@@ -1,4 +1,4 @@
-import React, { useState, Suspense, lazy } from 'react';
+import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Eye, Image as ImageIcon, X, CircleDot } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -7,10 +7,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { ProfileAvatar } from '@/components/ProfileAvatar';
 import { useActiveStatuses } from '@/hooks/useActiveStatuses';
 import { StatusViewerModal } from './StatusViewerModal';
-
-const StatusCreatorModal = lazy(() =>
-  import('./StatusCreatorModal').then((m) => ({ default: m.StatusCreatorModal }))
-);
+import { StatusCreatorModal } from './StatusCreatorModal';
 
 interface AvatarWithStatusMenuProps {
   userId?: string;
@@ -308,14 +305,12 @@ export const AvatarWithStatusMenu: React.FC<AvatarWithStatusMenuProps> = ({
             onMouseDown={(e) => e.stopPropagation()}
             onTouchStart={(e) => e.stopPropagation()}
           >
-            <Suspense fallback={null}>
-              <StatusCreatorModal
-                isOpen={showCreator}
-                initialMode="picker"
-                onClose={() => setShowCreator(false)}
-                onCreated={() => refetch()}
-              />
-            </Suspense>
+            <StatusCreatorModal
+              isOpen={showCreator}
+              initialMode="picker"
+              onClose={() => setShowCreator(false)}
+              onCreated={() => refetch()}
+            />
           </div>,
           document.body
         )}

@@ -1,7 +1,7 @@
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
-import { Bell, User, LogOut, Menu, BookOpen, Tv, LogIn, Bot, Video } from 'lucide-react';
+import { Home, Users, MessageCircle, Bell, User, LogOut, Menu, BookOpen, Tv, LogIn } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { doc, updateDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
@@ -199,24 +199,6 @@ const Navbar: React.FC = () => {
 
       <div className="flex items-center justify-end gap-1 relative">
         <Link 
-          to="/lab"
-          onPointerDown={() => { if (typeof window !== 'undefined' && (window as any).__preloadAppRoute) (window as any).__preloadAppRoute('lab'); }}
-          onMouseEnter={() => { if (typeof window !== 'undefined' && (window as any).__preloadAppRoute) (window as any).__preloadAppRoute('lab'); }}
-          className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/5 transition-colors text-black dark:text-white"
-          title="Lab (E-Books)"
-        >
-          <BookOpen size={24} />
-        </Link>
-        <Link 
-          to="/nexto"
-          onPointerDown={() => { if (typeof window !== 'undefined' && (window as any).__preloadAppRoute) (window as any).__preloadAppRoute('nexto'); }}
-          onMouseEnter={() => { if (typeof window !== 'undefined' && (window as any).__preloadAppRoute) (window as any).__preloadAppRoute('nexto'); }}
-          className="hidden md:inline-flex p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/5 transition-colors text-black dark:text-white"
-          title="Nexto AI"
-        >
-          <Bot size={22} />
-        </Link>
-        <Link 
           to="/cinema"
           onPointerDown={() => { if (typeof window !== 'undefined' && (window as any).__preloadAppRoute) (window as any).__preloadAppRoute('cinema'); }}
           onMouseEnter={() => { if (typeof window !== 'undefined' && (window as any).__preloadAppRoute) (window as any).__preloadAppRoute('cinema'); }}
@@ -226,13 +208,13 @@ const Navbar: React.FC = () => {
           <Tv size={24} />
         </Link>
         <Link 
-          to="/meet"
-          onPointerDown={() => { if (typeof window !== 'undefined' && (window as any).__preloadAppRoute) (window as any).__preloadAppRoute('meet'); }}
-          onMouseEnter={() => { if (typeof window !== 'undefined' && (window as any).__preloadAppRoute) (window as any).__preloadAppRoute('meet'); }}
-          className="hidden md:inline-flex p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/5 transition-colors text-black dark:text-white"
-          title="Meet"
+          to="/lab"
+          onPointerDown={() => { if (typeof window !== 'undefined' && (window as any).__preloadAppRoute) (window as any).__preloadAppRoute('lab'); }}
+          onMouseEnter={() => { if (typeof window !== 'undefined' && (window as any).__preloadAppRoute) (window as any).__preloadAppRoute('lab'); }}
+          className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/5 transition-colors text-black dark:text-white"
+          title="Lab (E-Books)"
         >
-          <Video size={22} />
+          <BookOpen size={24} />
         </Link>
         {!currentUser ? (
           <div className="flex items-center gap-1.5">
