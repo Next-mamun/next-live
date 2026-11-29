@@ -1,4 +1,4 @@
-import React, { useRef, useLayoutEffect } from 'react';
+import React, { useRef, useEffect } from 'react';
 
 interface RemoteAudioStreamProps {
   stream: MediaStream;
@@ -8,23 +8,31 @@ interface RemoteAudioStreamProps {
 export const RemoteAudioStream: React.FC<RemoteAudioStreamProps> = ({ stream, isMuted = false }) => {
   const audioRef = useRef<HTMLAudioElement>(null);
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     const el = audioRef.current;
     if (!el || !stream) return;
 
-    if (el.srcObject !== stream) {
-      el.srcObject = stream;
-    }
+    try {
+      if (el.srcObject !== stream) {
+        el.srcObject = stream;
+      }
 
-    const playPromise = el.play();
-    if (playPromise !== undefined) {
-      playPromise.catch((err) => {
-        console.warn('RemoteAudioStream autoplay prevented or waiting for interaction:', err);
-      });
+      const playPromise = el.play();
+      if (playPromise !== undefined) {
+        playPromise.catch((err) => {
+          console.warn('RemoteAudioStream autoplay prevented or waiting for interaction:', err);
+        });
+      }
+    } catch (err) {
+      console.warn('RemoteAudioStream error:', err);
     }
 
     return () => {
-      if (el) el.srcObject = null;
+      if (el) {
+        try {
+          el.srcObject = null;
+        } catch (e) {}
+      }
     };
   }, [stream]);
 

@@ -1,7 +1,9 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from 'react';
 import { db, storage, auth } from '../lib/firebase';
-import { collection, addDoc, updateDoc, doc, serverTimestamp } from 'firebase/firestore';
+import { collection, addDoc, updateDoc, setDoc, doc, serverTimestamp } from 'firebase/firestore';
 import { dualWritePost, dualWriteMessage } from '@/lib/dbHelper';
+import { supabase } from '@/lib/supabase';
+import { syncProfileToSupabase, cacheUserInDexie } from '@/lib/profileSync';
 import { ref, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
 import Draggable from 'react-draggable';
 import { Pause, Play, X, RefreshCw } from 'lucide-react';
@@ -9,9 +11,11 @@ import * as idb from 'idb-keyval';
 import * as tus from 'tus-js-client';
 import { invalidatePostsCache, redis } from '@/lib/redis';
 import { triggerNotification } from '@/services/notificationService';
+import { getSafeMessagePreview, parseMessageJsonMeta } from '@/lib/utils';
 import { toast } from 'sonner';
 
 import imageCompression from 'browser-image-compression';
+import { scanMediaContent, showAdultContentBlockedAlert } from '@/services/contentModeration';
 
 interface UploadTask {
   id: string;
@@ -46,22 +50,28 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   // Persistence: Load from localStorage on mount
   useEffect(() => {
-    const saved = localStorage.getItem('next_uploads');
-    if (saved) {
-      const parsed = JSON.parse(saved);
-      // Set all to paused on reload to allow user to resume
-      setUploads(parsed.map((u: any) => ({ ...u, status: u.status === 'success' ? 'success' : 'paused' })));
-    }
+    try {
+      const saved = localStorage.getItem('next_uploads');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          // Set all to paused on reload to allow user to resume
+          setUploads(parsed.map((u: any) => ({ ...u, status: u.status === 'success' ? 'success' : 'paused' })));
+        }
+      }
+    } catch (_) {}
   }, []);
 
   // Persistence: Save to localStorage on change
   useEffect(() => {
-    const toSave = uploads.filter(u => u.status !== 'success');
-    if (toSave.length > 0) {
-      localStorage.setItem('next_uploads', JSON.stringify(toSave.map(({ file, ...rest }) => rest)));
-    } else {
-      localStorage.removeItem('next_uploads');
-    }
+    try {
+      const toSave = uploads.filter(u => u.status !== 'success');
+      if (toSave.length > 0) {
+        localStorage.setItem('next_uploads', JSON.stringify(toSave.map(({ file, ...rest }) => rest)));
+      } else {
+        localStorage.removeItem('next_uploads');
+      }
+    } catch (_) {}
   }, [uploads]);
 
   const abortControllers = useRef<{ [key: string]: AbortController }>({});
@@ -97,18 +107,37 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       // Check if paused before starting
       if (uploadsRef.current.find(u => u.id === id)?.status === 'paused') return;
 
-      // If it's a File or a base64 string, we need to process it
-      if (file instanceof File || typeof file === 'string') {
-        const isVideo = (file instanceof File && file.type.startsWith('video/')) || (typeof file === 'string' && file.startsWith('data:video/'));
-        const isImage = (file instanceof File && file.type.startsWith('image/')) || (typeof file === 'string' && file.startsWith('data:image/'));
-        const isAudio = (file instanceof File && file.type.startsWith('audio/')) || (typeof file === 'string' && file.startsWith('data:audio/'));
+      // If it's a non-empty File or data/blob/url string, process it
+      if (file instanceof File || (typeof file === 'string' && file.trim().length > 0)) {
+        const isExplicitVideo = metadata?.payload?.media_type === 'video' || metadata?.media_type === 'video' || metadata?.mediaType === 'video';
+        const isExplicitAudio = metadata?.payload?.media_type === 'audio' || metadata?.media_type === 'audio' || metadata?.mediaType === 'audio';
+        const isExplicitImage = metadata?.payload?.media_type === 'image' || metadata?.media_type === 'image' || metadata?.mediaType === 'image';
+        const isExplicitDoc = metadata?.payload?.media_type === 'document' || metadata?.media_type === 'document' || metadata?.mediaType === 'document';
 
-        console.log('Processing upload:', { id, isVideo, isImage, isAudio, fileType: file instanceof File ? file.type : 'base64' });
+        const isVideo = isExplicitVideo || (file instanceof File && (file.type.startsWith('video/') || /\.(mp4|mov|avi|mkv|webm|3gp|flv|wmv|m4v)$/i.test(file.name))) || (typeof file === 'string' && (file.startsWith('data:video/') || file.includes('/video/')));
+        const isAudio = isExplicitAudio || (file instanceof File && (file.type.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|aac|opus|flac)$/i.test(file.name))) || (typeof file === 'string' && (file.startsWith('data:audio/') || file.includes('/audio/')));
+        const isImage = !isVideo && !isAudio && !isExplicitDoc && (isExplicitImage || (file instanceof File && (file.type.startsWith('image/') || /\.(jpg|jpeg|png|gif|webp|heic|bmp|svg)$/i.test(file.name))) || (typeof file === 'string' && (file.startsWith('data:image/') || file.includes('/image/'))));
+        const isDoc = isExplicitDoc || (!isVideo && !isAudio && !isImage && file instanceof File);
 
-        if (isVideo || isImage || isAudio) {
-          mediaType = isVideo ? 'video' : isImage ? 'image' : 'audio';
-          
+        mediaType = isVideo ? 'video' : isAudio ? 'audio' : isImage ? 'image' : 'document';
+
+        console.log('Processing upload:', { id, mediaType, isVideo, isImage, isAudio, isDoc, fileType: file instanceof File ? file.type : 'base64/url' });
+
+        if (isVideo || isImage || isAudio || isDoc) {
           try {
+            // Perform ultra-strict AI content scan for images and videos (unless already scanned by caller)
+            if ((isImage || isVideo) && !metadata?.skipModeration) {
+              const moderationCheck = await scanMediaContent(file);
+              if (!moderationCheck.isSafe) {
+                clearInterval(interval);
+                setUploads(prev => prev.filter(x => x.id !== id));
+                idb.del(`file_${id}`);
+                showAdultContentBlockedAlert(moderationCheck.message);
+                if (metadata?.onError) metadata.onError(new Error(moderationCheck.message || 'Blocked'));
+                return;
+              }
+            }
+
             let fileBody: File | Blob;
             
             if (file instanceof File) {
@@ -173,14 +202,17 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               setUploads(prev => prev.map(x => x.id === id ? { ...x, progress: 100 } : x));
 
             } else {
-              if (isImage) {
+              if (isImage && fileBody.size > 400 * 1024) {
                 try {
                   const options = {
                     maxSizeMB: 2,
                     maxWidthOrHeight: 1920,
-                    useWebWorker: true,
+                    useWebWorker: false,
                   };
-                  fileBody = await imageCompression(fileBody as File, options);
+                  fileBody = await Promise.race([
+                    imageCompression(fileBody as File, options),
+                    new Promise<File | Blob>((resolve) => setTimeout(() => resolve(fileBody), 4000))
+                  ]);
                 } catch (err) {
                   console.warn('Image optimization failed, uploading raw.', err);
                 }
@@ -198,7 +230,8 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 mediaUrl = await new Promise((resolve, reject) => {
                   const xhr = new XMLHttpRequest();
                   const cloudName = 'dcwe6ln0h'; // User-provided cloud name
-                  xhr.open('POST', `https://api.cloudinary.com/v1_1/${cloudName}/auto/upload`);
+                  const resourceType = mediaType === 'image' ? 'image' : mediaType === 'video' ? 'video' : 'auto';
+                  xhr.open('POST', `https://api.cloudinary.com/v1_1/${cloudName}/${resourceType}/upload`);
                   
                   xhr.upload.onprogress = (e) => {
                     if (e.lengthComputable) {
@@ -212,7 +245,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                       const response = JSON.parse(xhr.responseText);
                       let finalUrl = response.secure_url;
                       if (mediaType === 'video' && finalUrl.includes('/upload/')) {
-                        finalUrl = finalUrl.replace('/upload/', '/upload/q_auto,w_640,h_360,c_scale/');
+                        finalUrl = finalUrl.replace('/upload/', '/upload/q_auto/');
                       }
                       resolve(finalUrl);
                       console.log('Upload to Cloudinary successful:', finalUrl);
@@ -246,15 +279,17 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
                 setUploads(prev => prev.map(x => x.id === id ? { ...x, status: 'uploading', progress: 0 } : x));
                 
-                let fileExt = 'jpeg';
-                if (file instanceof File) {
-                  fileExt = file.name.split('.').pop() || 'jpeg';
-                } else if (fileBody instanceof File) {
-                  fileExt = fileBody.name.split('.').pop() || 'jpeg';
+                let fileExt = 'bin';
+                if (file instanceof File && file.name.includes('.')) {
+                  fileExt = file.name.split('.').pop() || 'bin';
+                } else if (fileBody instanceof File && fileBody.name?.includes('.')) {
+                  fileExt = fileBody.name.split('.').pop() || 'bin';
                 } else if (mediaType === 'video') {
                   fileExt = 'mp4';
                 } else if (mediaType === 'audio') {
                   fileExt = 'mp3';
+                } else if (mediaType === 'image') {
+                  fileExt = 'jpeg';
                 }
                 
                 const fileName = `${Date.now()}_${Math.random().toString(36).substring(7)}.${fileExt}`;
@@ -355,13 +390,55 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const postDoc = await dualWritePost(postData);
         await invalidatePostsCache();
       } else if (type === 'story') {
-        await addDoc(collection(db, 'stories'), {
+        const safeHours = Math.min(168, Math.max(24, Number(metadata?.durationHours) || 24));
+        const createdAtMs = Date.now();
+        const expiresAtMs = createdAtMs + safeHours * 60 * 60 * 1000;
+        const vis = metadata.visibility || 'friends';
+        const cleanExcluded: string[] = Array.isArray(metadata.excludedUserIds)
+          ? Array.from(new Set(metadata.excludedUserIds.filter((uid: string) => uid && uid !== metadata.userId))).slice(0, 200) as string[]
+          : [];
+        let cleanAllowed: string[] = Array.isArray(metadata.allowedUserIds)
+          ? Array.from(new Set(metadata.allowedUserIds.filter((uid: string) => uid && uid !== metadata.userId))).slice(0, 200) as string[]
+          : [];
+
+        if (vis === 'friends_except' && cleanAllowed.length === 0) {
+          try {
+            const { fetchStatusAudienceContacts } = await import('@/services/statusService');
+            const { friends } = await fetchStatusAudienceContacts(metadata.userId);
+            const excludedSet = new Set(cleanExcluded);
+            cleanAllowed = friends
+              .map((f) => f.id)
+              .filter((fid) => fid && !excludedSet.has(fid))
+              .slice(0, 200);
+          } catch {}
+        }
+
+        const storyPayload: Record<string, any> = {
           user_id: metadata.userId,
-          media_url: mediaUrl,
-          media_type: mediaType,
-          expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
-          created_at: serverTimestamp()
-        });
+          author_name: (metadata.authorName || '').slice(0, 120),
+          author_username: (metadata.authorUsername || '').slice(0, 64),
+          author_avatar: (metadata.authorAvatar || '').slice(0, 2048),
+          author_verified: Boolean(metadata.authorVerified),
+          media_url: (mediaUrl || '').slice(0, 800000),
+          media_type: metadata.mediaType === 'text' ? 'text' : mediaType === 'video' ? 'video' : 'image',
+          caption: (metadata.caption || '').trim().slice(0, 1000),
+          text_content: (metadata.textContent || '').trim().slice(0, 1000),
+          bg_style: (metadata.bgStyle || 'emerald').slice(0, 128),
+          font_style: metadata.fontStyle || 'bold',
+          visibility: vis,
+          allowed_user_ids: cleanAllowed,
+          excluded_user_ids: cleanExcluded,
+          duration_hours: safeHours,
+          expires_at: new Date(expiresAtMs).toISOString(),
+          expires_at_ms: expiresAtMs,
+          created_at: new Date(createdAtMs).toISOString(),
+          created_at_ms: createdAtMs,
+          edit_metadata: metadata.editMetadata || null,
+        };
+        await addDoc(collection(db, 'stories'), storyPayload);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('next_status_updated'));
+        }
       } else if (type === 'reel') {
         const payload = {
           user_id: metadata.userId,
@@ -375,17 +452,41 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         };
         await dualWritePost(payload);
       } else if (type === 'message') {
-        const payload = { ...metadata.payload, created_at: serverTimestamp() };
+        const createdAtIso = metadata?.payload?.local_created_at || new Date().toISOString();
+        const msgId = metadata?.payload?.id || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+        const payload = { ...metadata.payload, id: msgId, created_at: createdAtIso };
         if (mediaUrl) payload.media_url = mediaUrl;
+        if (!payload.media_type && mediaType) payload.media_type = mediaType;
         await dualWriteMessage(payload);
         
-        // Trigger Push Notification
+        // Trigger Push & In-App Notification with sender's username and deep link
+        const senderUsername = metadata.sender_username || auth.currentUser?.displayName?.toLowerCase().replace(/\s+/g, '') || auth.currentUser?.email?.split('@')[0] || '';
+        const senderName = metadata.sender_name || auth.currentUser?.displayName || senderUsername || 'User';
+        const usernameTag = senderUsername ? ` (@${senderUsername})` : '';
+        const senderTitle = `${senderName}${usernameTag}`;
+        const parsedMeta = parseMessageJsonMeta(payload.content);
+        const isViewOnce = Boolean(payload.is_view_once || parsedMeta.is_view_once);
+        const notifBody = getSafeMessagePreview({ ...payload, is_view_once: isViewOnce });
+        const senderId = metadata.payload.sender_id || auth.currentUser?.uid;
+        const receiverId = metadata.payload.receiver_id;
+        const senderAvatar = metadata.sender_avatar || auth.currentUser?.photoURL || '';
+
         try {
           triggerNotification(
-            metadata.payload.receiver_id,
-            auth.currentUser?.displayName || 'New Media Message',
-            `Sent a ${metadata.mediaType || 'media'}`,
-            { type: 'message', sender_id: auth.currentUser?.uid }
+            receiverId,
+            senderTitle,
+            notifBody,
+            {
+              type: 'message',
+              notif_id: msgId,
+              sender_id: senderId,
+              sender_name: senderName,
+              sender_username: senderUsername,
+              sender_avatar: senderAvatar,
+              url: `/messages?user=${senderId}`,
+              is_view_once: isViewOnce,
+              content: notifBody
+            }
           );
         } catch (notifErr) {
           console.error('Notification failed:', notifErr);
@@ -399,19 +500,38 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
 
         await addDoc(collection(db, 'notifications'), {
-          user_id: metadata.payload.receiver_id,
-          sender_id: metadata.payload.sender_id,
+          user_id: receiverId,
+          notif_id: msgId,
+          sender_id: senderId,
+          sender_name: senderName,
+          sender_username: senderUsername,
+          sender_avatar: senderAvatar,
           type: 'message',
+          is_view_once: isViewOnce,
+          content: notifBody,
           is_read: false,
-          created_at: serverTimestamp()
-        });
+          created_at: new Date().toISOString()
+        }).catch((err) => console.warn('Notification doc write warning:', err));
       } else if (type === 'profile') {
-        const payload = { ...metadata.payload };
+        const payload = { ...(metadata.payload || {}) };
         if (mediaUrl) {
           if ('cover_url' in payload) payload.cover_url = mediaUrl;
           else payload.avatar_url = mediaUrl;
         }
-        await updateDoc(doc(db, 'profiles', metadata.userId), payload);
+        const targetId = String(metadata.userId || '');
+        if (targetId.startsWith('group_')) {
+          await supabase
+            .from('profiles')
+            .update({ ...payload, updated_at: new Date().toISOString() })
+            .eq('id', targetId);
+        } else if (targetId) {
+          await setDoc(doc(db, 'profiles', targetId), payload, { merge: true }).catch((err) => {
+            console.warn('Firestore profile update warning:', err);
+          });
+          const mergedProfile = { ...(metadata?.fullProfile || {}), id: targetId, ...payload };
+          await syncProfileToSupabase(mergedProfile);
+          await cacheUserInDexie(mergedProfile);
+        }
       }
 
       clearInterval(interval);
@@ -419,7 +539,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       idb.del(`file_${id}`); // Clean up IndexedDB
 
       if (metadata?.onSuccess) {
-        await metadata.onSuccess();
+        await metadata.onSuccess(mediaUrl);
       }
 
       setTimeout(() => {
@@ -435,6 +555,9 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const errorMessage = error instanceof Error ? error.message : 'Unknown error';
         toast.error(`Upload Failed: ${errorMessage}`);
         setUploads(prev => prev.map(u => u.id === id ? { ...u, status: 'error' } : u));
+      }
+      if (metadata?.onError) {
+        metadata.onError(error);
       }
     }
   };

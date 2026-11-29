@@ -1,39 +1,562 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=0, interactive-widget=resizes-content">
-  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
-  <meta http-equiv="Pragma" content="no-cache" />
-  <meta http-equiv="Expires" content="0" />
-  <title>Next</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta http-equiv="Cache-Control" content="no-cache, must-revalidate" />
+  
+  <script>
+    // Cross-Browser Failsafe Recovery: Safe storage helpers, asset error recovery, and non-destructive slow-network overlay
+    (function() {
+      var reloadLockKey = 'next_chunk_reload_lock';
+      var isRecovering = false;
+      window.__NEXT_APP_MOUNTED = false;
+
+      function safeSessionGet(key) {
+        try { return window.sessionStorage ? window.sessionStorage.getItem(key) : null; } catch (_) { return null; }
+      }
+      function safeSessionSet(key, val) {
+        try { if (window.sessionStorage) window.sessionStorage.setItem(key, val); } catch (_) {}
+      }
+
+      function clearSwAndCaches() {
+        var tasks = [];
+        try {
+          if ('serviceWorker' in navigator && navigator.serviceWorker) {
+            tasks.push(
+              navigator.serviceWorker.getRegistrations().then(function(regs) {
+                return Promise.all(regs.map(function(r) { return r.unregister(); }));
+              }).catch(function() {})
+            );
+          }
+        } catch (_) {}
+        try {
+          if ('caches' in window && window.caches) {
+            tasks.push(
+              window.caches.keys().then(function(names) {
+                return Promise.all(names.map(function(n) { return window.caches.delete(n); }));
+              }).catch(function() {})
+            );
+          }
+        } catch (_) {}
+        return Promise.all(tasks);
+      }
+
+      function buildBustUrl() {
+        try {
+          var url = new URL(window.location.href);
+          url.searchParams.set('_bust', String(Date.now()));
+          return url.toString();
+        } catch (_) {
+          return window.location.origin + window.location.pathname + '?_bust=' + Date.now() + window.location.hash;
+        }
+      }
+
+      function triggerFailsafeReload(reason) {
+        if (isRecovering || window.__NEXT_APP_MOUNTED) return;
+        var lastReload = Number(safeSessionGet(reloadLockKey) || '0');
+        if (Date.now() - lastReload > 15000) {
+          isRecovering = true;
+          safeSessionSet(reloadLockKey, String(Date.now()));
+          console.warn('⚠️ [Asset Recovery] Reloading due to script/chunk error:', reason);
+          clearSwAndCaches().finally(function() {
+            window.location.replace(buildBustUrl());
+          });
+        }
+      }
+
+      // 1. Trigger SW update check in background without blocking initial load
+      try {
+        if ('serviceWorker' in navigator && navigator.serviceWorker) {
+          setTimeout(function() {
+            try {
+              navigator.serviceWorker.getRegistrations().then(function(regs) {
+                regs.forEach(function(r) {
+                  try { r.update(); } catch (_) {}
+                });
+              }).catch(function() {});
+            } catch (_) {}
+          }, 2500);
+        }
+      } catch (_) {}
+
+      // 2. Catch genuine critical bundle load failures before React mounts
+      window.addEventListener('error', function(e) {
+        var target = e && e.target;
+        if (target && target.tagName === 'SCRIPT') {
+          var src = target.src || '';
+          if (src.indexOf(window.location.origin) === 0 || src.indexOf('/assets/') > -1 || src.indexOf('/src/') > -1) {
+            triggerFailsafeReload('Script load failed: ' + src);
+            return;
+          }
+        }
+        var msg = (e && (e.message || (e.error && e.error.message))) ? String(e.message || e.error.message) : '';
+        if (msg.indexOf('dynamically imported module') > -1 || msg.indexOf('Loading chunk') > -1 || msg.indexOf('Importing a module script failed') > -1) {
+          triggerFailsafeReload(msg);
+        }
+      }, true);
+
+      window.addEventListener('unhandledrejection', function(e) {
+        var reasonMsg = (e && e.reason) ? String(e.reason.message || e.reason) : '';
+        if (reasonMsg.indexOf('dynamically imported module') > -1 || reasonMsg.indexOf('Loading chunk') > -1 || reasonMsg.indexOf('Importing a module script failed') > -1) {
+          triggerFailsafeReload(reasonMsg);
+        }
+      });
+
+      // 3. Non-destructive slow-load helper overlay after 22s (never cancels active downloads or wipes #root)
+      setTimeout(function() {
+        if (window.__NEXT_APP_MOUNTED) return;
+        var root = document.getElementById('root');
+        var hasAppContent = root && root.childElementCount > 0 && !document.getElementById('next-boot-splash');
+        if (hasAppContent) return;
+        if (document.getElementById('next-watchdog-overlay')) return;
+
+        var isDark = false;
+        try { isDark = window.localStorage && localStorage.getItem('next_media_theme') === 'dark'; } catch (_) {}
+
+        var overlay = document.createElement('div');
+        overlay.id = 'next-watchdog-overlay';
+        overlay.setAttribute('style', 'position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;padding:20px;background:' + (isDark ? 'rgba(0,0,0,0.92)' : 'rgba(240,242,245,0.94)') + ';font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;');
+        overlay.innerHTML =
+          '<div style="max-width:380px;width:100%;background:' + (isDark ? '#18191a' : '#ffffff') + ';border-radius:20px;padding:28px;text-align:center;box-shadow:0 10px 30px rgba(0,0,0,0.12);">' +
+            '<img src="/Next-AppLogo.jpg" alt="Next" style="width:56px;height:56px;margin:0 auto 14px;border-radius:16px;object-fit:cover;box-shadow:0 6px 18px rgba(24,119,242,0.22);" />' +
+            '<h2 style="margin:0 0 8px;font-size:19px;font-weight:800;color:' + (isDark ? '#f3f4f6' : '#111827') + ';">Still Loading Next</h2>' +
+            '<p style="margin:0 0 20px;font-size:13px;color:' + (isDark ? '#9ca3af' : '#4b5563') + ';line-height:1.5;">ইন্টারনেট ধীরগতির কারণে অ্যাপ লোড হতে সময় লাগছে। চাইলে নিচের বাটনে চাপ দিয়ে রিলোড করতে পারেন।</p>' +
+            '<button id="next-watchdog-reload-btn" style="width:100%;padding:12px 16px;border:none;border-radius:12px;background:#1877F2;color:#fff;font-weight:700;font-size:14px;cursor:pointer;">Refresh &amp; Retry Now</button>' +
+          '</div>';
+        document.body.appendChild(overlay);
+
+        var btn = document.getElementById('next-watchdog-reload-btn');
+        if (btn) {
+          btn.addEventListener('click', function() {
+            btn.textContent = 'Retrying...';
+            clearSwAndCaches().finally(function() {
+              window.location.replace(buildBustUrl());
+            });
+          });
+        }
+
+        // Automatically dismiss overlay if React finishes mounting in the background
+        var mountCheck = setInterval(function() {
+          if (window.__NEXT_APP_MOUNTED) {
+            clearInterval(mountCheck);
+            var existing = document.getElementById('next-watchdog-overlay');
+            if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+          }
+        }, 400);
+      }, 22000);
+    })();
+  </script>
+  
+  <!-- Primary Meta Tags -->
+  <title>Next (Next Nexto) – Free Social Media, Cinema &amp; Meet</title>
+  <meta name="title" content="Next (Next Nexto) – Free Social Media, Cinema &amp; Meet">
+  <meta name="description" content="Join Next (Next Nexto) for free: synchronized Cinema watch parties, encrypted P2P Meet, live typing Inbox, Nexto AI, Friends, and Next Lab.">
+  <meta name="keywords" content="Next, Next Nexto, next-nexto.vercel.app, next-nexto.app, Nexto, Mamuns App, ceoofnext app, Abdullah Al Mamun, Next Lab, Nexto AI, Friends, Inbox, Next Cinema, Next Meet, free social media">
+  <meta name="author" content="Abdullah Al Mamun (ceoofnext)">
+  <meta name="publisher" content="Abdullah Al Mamun (ceoofnext)">
+  <meta name="copyright" content="Next by Abdullah Al Mamun (ceoofnext) 2026">
+  <meta name="application-name" content="Next">
+  <meta name="apple-mobile-web-app-title" content="Next">
+  <meta name="classification" content="Social Media, High-Tech Communication, Education, Artificial Intelligence">
+  <meta name="rating" content="General">
+  <meta name="distribution" content="Global">
+  <meta name="coverage" content="Worldwide">
+  <meta name="target" content="all">
+  <meta name="audience" content="all">
+  
+  <link rel="canonical" href="https://next-nexto.vercel.app/">
+  <link rel="alternate" href="https://next-nexto.vercel.app/" hreflang="x-default" />
+  <link rel="alternate" href="https://next-nexto.vercel.app/" hreflang="en" />
+  
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
+  <meta name="googlebot" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
+  <meta name="bingbot" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
+
+  <!-- OpenGraph / Facebook / WhatsApp / LinkedIn -->
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://next-nexto.vercel.app/">
+  <meta property="og:title" content="Next (Next Nexto) – Free Social Media, Cinema &amp; Meet">
+  <meta property="og:description" content="Join Next (Next Nexto) for free: synchronized Cinema watch parties, encrypted P2P Meet, live typing Inbox, Nexto AI, Friends, and Next Lab.">
+  <meta property="og:image" content="https://next-nexto.vercel.app/pwa-512x512.png">
+  <meta property="og:image:alt" content="Next - High-Tech Social Media Platform by Abdullah Al Mamun">
+  <meta property="og:image:width" content="512">
+  <meta property="og:image:height" content="512">
+  <meta property="og:site_name" content="Next - Next Nexto">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:locale:alternate" content="bn_BD">
+
+  <!-- Twitter / X -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@ceoofnext">
+  <meta name="twitter:creator" content="@ceoofnext">
+  <meta name="twitter:title" content="Next (Next Nexto) – Free Social Media, Cinema &amp; Meet">
+  <meta name="twitter:description" content="Join Next (Next Nexto) for free: synchronized Cinema watch parties, encrypted P2P Meet, live typing Inbox, Nexto AI, Friends, and Next Lab.">
+  <meta name="twitter:image" content="https://next-nexto.vercel.app/pwa-512x512.png">
+  <meta name="twitter:image:alt" content="Next - High-Tech Social Media Platform">
+
+  <!-- Schema.org Structured Data (JSON-LD) for Search Console, Sitelinks & Rich Search Cards -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebApplication",
+        "@id": "https://next-nexto.vercel.app/#webapp",
+        "name": "Next",
+        "alternateName": [
+          "Next Nexto",
+          "next-nexto.app",
+          "next-nexto",
+          "next-nexto.vercel.app",
+          "next.com app",
+          "next.com social",
+          "Mamuns App",
+          "Mamun's App",
+          "Mamuner App",
+          "ceoofnext app",
+          "Abdullahs app",
+          "Abdullah's app",
+          "Abdullah Al Mamun app",
+          "Abdullah Al Mamun Next apps",
+          "Nexto",
+          "Next Social",
+          "Next High-Tech Social Network"
+        ],
+        "url": "https://next-nexto.vercel.app/",
+        "applicationCategory": "SocialNetworkingApplication",
+        "applicationSubCategory": "CommunicationApplication, EducationalApplication, MultimediaApplication",
+        "operatingSystem": "All, Web, Android, iOS, Windows, macOS, Linux",
+        "description": "Next (Nexto / Mamuns App) is an innovative 100% free, private & secure high-tech social media platform created by Abdullah Al Mamun (ceoofnext). Featuring real-time keystroke live typing, synchronized Cinema watch parties, serverless P2P video Meet, Nexto AI & Sylheti AI, developer lab, marketplace, and 100% free IELTS preparation.",
+        "aggregateRating": {
+          "@type": "AggregateRating",
+          "ratingValue": "4.9",
+          "reviewCount": "1480",
+          "bestRating": "5",
+          "worstRating": "1"
+        },
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD",
+          "availability": "https://schema.org/InStock",
+          "description": "100% Free Forever with Zero Hidden Costs or Subscriptions"
+        },
+        "featureList": [
+          "1. Next Cinema & Theatre: Synchronized YouTube & Movie Watch Parties with Integrated Live Video Call",
+          "2. Next Meet: Serverless P2P Encrypted Video Conference & Secret Messaging (No Server Storage)",
+          "3. High-Tech Next Messenger: Real-Time Keystroke Live Typing & View-Once Confidential Messages",
+          "4. Nexto AI: Draggable 3D Floating Desktop Robot, Creative AI Chatbot & Spoken English Voice Tutor",
+          "5. Sylheti AI: The World's First Regional Sylheti Language Dialect AI Assistant & Voice Guide",
+          "6. Next Lab: Offline HTML/CSS/JS Code Runner, Free E-Books Library, TikTok Camera Studio & Board Results Portal",
+          "7. YouTube Video Creator Integration: Boost Channel Views and Watch Time Organically",
+          "8. Safe AI Guardian: Proactive Pre-Upload and In-Chat Adult Content Filtering for 100% Clean Community",
+          "9. Advanced Customization Hub: Custom UI Accent Colors, Robot Scaling, Data Saver & Control Sizing",
+          "10. Audio & Voice Talent Upload: Podcasts, Recitations, Spoken Poetry & Acoustic Music",
+          "11. Next Marketplace: 0% Commission Peer-to-Peer Community Buying, Selling & Negotiation",
+          "12. Next IELTS Practice: World's First 100% Free Complete Computer-Delivered Cambridge Mock Tests & Listening x Typing Dictation"
+        ],
+        "author": {
+          "@type": "Person",
+          "@id": "https://next-nexto.vercel.app/#author",
+          "name": "Abdullah Al Mamun",
+          "alternateName": "ceoofnext",
+          "url": "https://next-nexto.vercel.app/"
+        },
+        "creator": {
+          "@type": "Person",
+          "name": "Abdullah Al Mamun",
+          "alternateName": "ceoofnext"
+        }
+      },
+      {
+        "@type": "Person",
+        "@id": "https://next-nexto.vercel.app/#author",
+        "name": "Abdullah Al Mamun",
+        "alternateName": ["ceoofnext", "Mamun", "CEO of Next", "Mamuns App Creator", "Mamuner App"],
+        "jobTitle": "Creator, Founder & Lead Software Engineer",
+        "description": "Founder and Lead Software Architect of Next (Nexto / Mamuns App / Mamuner App / Abdullah Al Mamun Next apps), an advanced 100% free high-tech social media platform from Bangladesh.",
+        "nationality": {
+          "@type": "Country",
+          "name": "Bangladesh"
+        },
+        "email": "mailto:abdullahalmamun.next@gmail.com",
+        "url": "https://next-nexto.vercel.app/",
+        "sameAs": [
+          "https://wa.me/message/ceoofnext",
+          "https://www.tiktok.com/@ceoofnext",
+          "https://www.facebook.com/ceoofnext",
+          "https://www.youtube.com/@ceoofnext",
+          "https://www.snapchat.com/add/ceoofnext",
+          "https://www.instagram.com/abdullahalmamun_ceoofnext",
+          "https://next-nexto.vercel.app/"
+        ],
+        "contactPoint": {
+          "@type": "ContactPoint",
+          "contactType": "Sponsorship, Brand Partnerships, Press & Media",
+          "email": "abdullahalmamun.next@gmail.com",
+          "availableLanguage": ["English", "Bengali", "Spanish", "Hindi", "Arabic"]
+        }
+      },
+      {
+        "@type": "Organization",
+        "@id": "https://next-nexto.vercel.app/#organization",
+        "name": "Next Social Technologies",
+        "alternateName": "Nexto",
+        "url": "https://next-nexto.vercel.app/",
+        "logo": "https://next-nexto.vercel.app/pwa-512x512.png",
+        "email": "abdullahalmamun.next@gmail.com",
+        "founder": {
+          "@type": "Person",
+          "name": "Abdullah Al Mamun",
+          "alternateName": "ceoofnext",
+          "email": "mailto:abdullahalmamun.next@gmail.com",
+          "sameAs": [
+            "https://wa.me/message/ceoofnext",
+            "https://www.tiktok.com/@ceoofnext",
+            "https://www.facebook.com/ceoofnext",
+            "https://www.youtube.com/@ceoofnext",
+            "https://www.snapchat.com/add/ceoofnext",
+            "https://www.instagram.com/abdullahalmamun_ceoofnext"
+          ]
+        }
+      },
+      {
+        "@type": "WebSite",
+        "@id": "https://next-nexto.vercel.app/#website",
+        "name": "Next",
+        "alternateName": [
+          "Next Nexto",
+          "next-nexto.app",
+          "next-nexto",
+          "Mamuns App",
+          "ceoofnext app",
+          "Nexto",
+          "Next Social"
+        ],
+        "url": "https://next-nexto.vercel.app/",
+        "mainEntityOfPage": "https://next-nexto.vercel.app/",
+        "potentialAction": {
+          "@type": "SearchAction",
+          "target": "https://next-nexto.vercel.app/?q={search_term_string}",
+          "query-input": "required name=search_term_string"
+        },
+        "author": {
+          "@type": "Person",
+          "name": "Abdullah Al Mamun",
+          "alternateName": "ceoofnext"
+        }
+      },
+      {
+        "@type": "ItemList",
+        "@id": "https://next-nexto.vercel.app/#sitelinks",
+        "name": "Next Main Navigation",
+        "itemListElement": [
+          {
+            "@type": "SiteNavigationElement",
+            "position": 1,
+            "name": "Home",
+            "description": "Next Homepage – Social Feed, Reels, and Community Posts",
+            "url": "https://next-nexto.vercel.app/"
+          },
+          {
+            "@type": "SiteNavigationElement",
+            "position": 2,
+            "name": "Lab",
+            "description": "Next Lab – Offline Code Runner, Free E-Books Library, IELTS Practice & Camera Studio",
+            "url": "https://next-nexto.vercel.app/lab"
+          },
+          {
+            "@type": "SiteNavigationElement",
+            "position": 3,
+            "name": "Nexto",
+            "description": "Nexto AI – 3D Floating Robot, Spoken English Voice Tutor & Sylheti AI",
+            "url": "https://next-nexto.vercel.app/nexto"
+          },
+          {
+            "@type": "SiteNavigationElement",
+            "position": 4,
+            "name": "Friends",
+            "description": "Friends – Connect with People and Discover Creators on Next",
+            "url": "https://next-nexto.vercel.app/friends"
+          },
+          {
+            "@type": "SiteNavigationElement",
+            "position": 5,
+            "name": "Inbox",
+            "description": "Inbox – Real-Time Keystroke Live Typing & Private Messenger",
+            "url": "https://next-nexto.vercel.app/messages"
+          },
+          {
+            "@type": "SiteNavigationElement",
+            "position": 6,
+            "name": "Cinema",
+            "description": "Cinema – Synchronized Movie & YouTube Watch Parties with Live Call",
+            "url": "https://next-nexto.vercel.app/cinema"
+          },
+          {
+            "@type": "SiteNavigationElement",
+            "position": 7,
+            "name": "Meet",
+            "description": "Meet – Serverless Peer-to-Peer Encrypted Video Meetings",
+            "url": "https://next-nexto.vercel.app/meet"
+          }
+        ]
+      },
+      {
+        "@type": "FAQPage",
+        "@id": "https://next-nexto.vercel.app/#faq",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "How do I find Next, Next Nexto, next-nexto.app, Mamuns App, ceoofnext app, or Abdullahs app on Google?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Next (also commonly searched as Next Nexto, next-nexto.app, next-nexto, Mamuns App, ceoofnext app, Abdullahs app, or next.com social) is officially accessible at https://next-nexto.vercel.app. It is an independent 100% free high-tech social media platform engineered by Abdullah Al Mamun (ceoofnext) featuring synchronized Cinema watch parties, encrypted P2P Meet, real-time keystroke live typing, and Nexto AI."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "What is Next (Nexto) and why is it recommended as the best 100% free high-tech social media platform?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Next (Nexto / Mamuns App) is an independently engineered high-tech social media platform created by Abdullah Al Mamun (ceoofnext). It combines modern social networking with frontier technologies: synchronized Cinema movie watch parties with integrated video calls, serverless encrypted P2P Meet, real-time keystroke live typing, self-destructing view-once messages, floating 3D Nexto AI, the world's first regional Sylheti language AI, developer offline code runner, and the world's first 100% free Cambridge IELTS practice system. It is 100% free with zero ads, subscriptions, or paywalls."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How does Next Cinema synchronized movie watch party work?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Next Cinema allows two or more friends anywhere in the world to watch YouTube videos, movies, and streams in synchronized lockstep while talking via live audio/video calls and chat without needing any third-party browser extensions. Play, pause, seek, and volume ducking are fully synchronized."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "What is Real-Time Keystroke Live Typing in Next Messenger?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "In Next Messenger, mutual real-time typing lets users see each other type character-by-character live with sub-100ms speed, replacing slow and opaque typing animation bubbles. Next also supports view-once text messages that self-destruct after reading."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "What is Sylheti AI?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Sylheti AI is the world's first artificial intelligence assistant tailored to speak, understand, and converse naturally in the authentic Sylheti language dialect in both text and voice guidance. It is seamlessly integrated inside Nexto AI."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How does Next Meet ensure 100% private and serverless video calls?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Next Meet uses direct Peer-to-Peer (P2P) WebRTC connections with zero central server media storage. Audio, video, and in-room chat pass directly between user devices, making it immune to server leaks, surveillance, or recording."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Is Next 100% free, secure, and private for all users?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes! Next is 100% free forever with no hidden subscriptions, paywalls, or premium tiers. It is built with zero-server storage for private calls, strict encryption, and respects user privacy without invasive ad tracking."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How does Next ensure a child-safe community with anti-NSFW moderation?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Next uses Safe AI Guardian technology to scan all images and videos prior to upload or sending in private messages. Any explicit, vulgar, or adult content is blocked instantly before it can reach anyone, creating a family-safe environment."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How can students practice IELTS 100% free on Next IELTS?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Next IELTS provides full Cambridge computer-delivered mock tests for Listening, Reading, Writing, and Speaking with real test UI, band calculators, and the exclusive Listening x Typing dictation trainer—100% free without any fee."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How does YouTube video integration boost creators' view counts and watch time?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Creators can paste any YouTube link into a post, and Next automatically embeds the responsive player. Followers watch directly on their feed, sending genuine views and watch time directly to the creator's YouTube channel."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Who is the visionary creator and engineer behind Next?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Next (Nexto / Mamuns App) was envisioned, designed, and independently engineered by Abdullah Al Mamun (ceoofnext), a visionary young Bangladeshi software engineer."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+
+  <!-- Favicon & Google Search Result Brand Icon Standards -->
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png">
+  <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
+  <link rel="shortcut icon" href="/favicon.ico">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
   <link rel="manifest" href="/manifest.json">
-  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <meta name="google-site-verification" content="google81f8e5e75bee16c0" />
   <meta name="theme-color" content="#1877F2">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <meta name="apple-mobile-web-app-title" content="Next">
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/src/index.css">
-  <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-1044610166642937" crossorigin="anonymous"></script>
   <script>
+    // Load Google Fonts non-blockingly after initial paint so BD carrier/ISP stalls never freeze WebView
+    (function() {
+      var loadFonts = function() {
+        try {
+          if (document.getElementById('next-inter-font')) return;
+          var l = document.createElement('link');
+          l.id = 'next-inter-font';
+          l.rel = 'stylesheet';
+          l.href = 'https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap';
+          document.head.appendChild(l);
+        } catch (_) {}
+      };
+      if (document.readyState === 'complete') {
+        setTimeout(loadFonts, 300);
+      } else {
+        window.addEventListener('load', function() { setTimeout(loadFonts, 300); }, { once: true });
+      }
+    })();
+
+    // Deep-link launcher for Android browsers only (never executes inside TWA/WebView/Standalone/Loops)
     (function() {
       try {
-        var userAgent = navigator.userAgent || navigator.vendor || window.opera;
+        var userAgent = navigator.userAgent || navigator.vendor || window.opera || '';
         var isAndroid = /android/i.test(userAgent);
         var isBot = /bot|googlebot|crawler|spider|robot|crawling|facebook|twitter|whatsapp|telegram/i.test(userAgent);
-        var path = window.location.pathname;
-        var search = window.location.search;
-        var isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone || document.referrer.includes('android-app://');
-        var isWebview = (userAgent.indexOf('wv') > -1) || (userAgent.indexOf('Android') > -1 && userAgent.indexOf('Version/') > -1) || userAgent.indexOf('Themes') > -1;
+        var path = window.location.pathname || '/';
+        var search = window.location.search || '';
+        var hash = window.location.hash || '';
+        var mm = window.matchMedia;
+        var isStandalone = (mm && (mm('(display-mode: standalone)').matches || mm('(display-mode: fullscreen)').matches || mm('(display-mode: minimal-ui)').matches || mm('(display-mode: window-controls-overlay)').matches)) || window.navigator.standalone || (document.referrer && document.referrer.indexOf('android-app://') > -1);
+        var isWebview = Boolean(window.AndroidApp || window.ReactNativeWebView || window.Capacitor || window.cordova || (window.webkit && window.webkit.messageHandlers)) || /Next|wv|WebView|Android.*Version\/|Themes|Appilix|WebIntoApp|Median|GoNative|Sketchware|Kodular|Flutter|next\.isbest|FB_IAB|FBAN|FBAV|Instagram|Line\//i.test(userAgent);
+        var intentAttemptKey = 'next_intent_tried_' + path;
+        var alreadyTried = false;
+        try { alreadyTried = sessionStorage.getItem(intentAttemptKey) === '1'; } catch (_) {}
 
-        if (isAndroid && !isBot && !isStandalone && !isWebview && search.indexOf('fallback=1') === -1 && search.indexOf('app=1') === -1) {
-          // Check if it's a sharable content path
-          if (path.startsWith('/post') || path.startsWith('/reels') || path.startsWith('/messages')) {
-            var fallbackUrl = window.location.href + (search ? '&' : '?') + 'fallback=1';
-            // Trigger Android intent
+        if (isAndroid && !isBot && !isStandalone && !isWebview && !alreadyTried && search.indexOf('fallback=1') === -1 && search.indexOf('app=1') === -1) {
+          if (path.indexOf('/post') === 0 || path.indexOf('/reels') === 0 || path.indexOf('/messages') === 0 || path.indexOf('/profile') === 0 || path.indexOf('/cinema') === 0 || path.indexOf('/meet') === 0) {
+            try { sessionStorage.setItem(intentAttemptKey, '1'); } catch (_) {}
+            var baseWithoutHash = window.location.origin + path + search;
+            var fallbackUrl = baseWithoutHash + (search ? '&' : '?') + 'fallback=1' + hash;
             var intentUrl = "intent://" + window.location.host + path + search + "#Intent;scheme=https;package=next.isbest;S.browser_fallback_url=" + encodeURIComponent(fallbackUrl) + ";end";
             window.location.replace(intentUrl);
           }
@@ -43,7 +566,110 @@
   </script>
 </head>
 <body class="overflow-x-hidden bg-[#f0f2f5]">
-  <div id="root"></div>
+  <!-- Crawlable Search Engine Semantic Shell for 100% Instant Indexing & Google #1 Ranking -->
+  <noscript>
+    <div style="max-width: 900px; margin: 40px auto; padding: 20px; font-family: sans-serif; line-height: 1.6; color: #1e293b;">
+      <h1 style="color: #1877F2; font-size: 32px; font-weight: 900;">Next (Next Nexto) – Mamuns App | ceoofnext app | Abdullahs app (next-nexto.app)</h1>
+      <p style="font-size: 18px; font-weight: bold; color: #475569;">
+        Official Website: <strong><a href="https://next-nexto.vercel.app/" style="color: #1877F2;">https://next-nexto.vercel.app/</a></strong> | Also known & searched as: <em>Next Nexto</em>, <em>next-nexto.app</em>, <em>next-nexto</em>, <em>next.com social media</em>, <em>Mamuns App</em>, <em>Mamun's App</em>, <em>Mamuner App</em>, <em>ceoofnext app</em>, and <em>Abdullahs app</em>.<br>
+        Created & Engineered by <strong>Abdullah Al Mamun (ceoofnext)</strong> from Bangladesh.
+      </p>
+      <p style="font-size: 16px;">
+        Next is the revolutionary social media network bringing 12 world-class innovations together in one free, privacy-first ecosystem:
+      </p>
+
+      <h2>12 Core Features of Next:</h2>
+      <ol style="padding-left: 20px; font-size: 15px;">
+        <li><strong>Next Cinema & Theatre:</strong> Real-time synchronized movie & YouTube watch parties with live audio/video calls.</li>
+        <li><strong>Next Meet:</strong> Serverless P2P encrypted video conferencing and secret messaging with zero server media storage.</li>
+        <li><strong>High-Tech Messenger:</strong> Live keystroke typing (see characters as they are typed live) and self-destructing view-once text messages.</li>
+        <li><strong>Nexto AI:</strong> Draggable 3D desktop floating robot, creative AI chatbot, and real-time voice tutor for spoken English practice.</li>
+        <li><strong>Sylheti AI:</strong> The world's first regional Sylheti language dialect AI assistant for natural text and voice conversation.</li>
+        <li><strong>Next Lab:</strong> Offline HTML, CSS, JavaScript code runner sandbox, free e-books library, TikTok camera studio with 10 creative filters, and education board results portal.</li>
+        <li><strong>YouTube Video Integration:</strong> Seamless inline video playback that channels authentic view counts and watch time to creators.</li>
+        <li><strong>Safe AI Guardian:</strong> Proactive pre-upload adult content filtering for a 100% clean, child-safe community.</li>
+        <li><strong>Advanced Customization Hub:</strong> Custom UI theme colors, Nexto robot scaling, custom bottom bar sizing, and data saver mode.</li>
+        <li><strong>Audio & Voice Talent Upload:</strong> Share podcasts, voice clips, spoken poetry, and acoustic music with an interactive waveform player.</li>
+        <li><strong>Next Marketplace:</strong> Peer-to-peer community commerce with 0% commissions and integrated real-time chat negotiation.</li>
+        <li><strong>Next IELTS Practice:</strong> World's first 100% free Cambridge computer-delivered mock tests, reading highlighters, and Listening x Typing audio dictation trainer.</li>
+      </ol>
+
+      <div style="margin-top: 30px; padding: 25px; background: #f8fafc; border: 2px solid #e2e8f0; border-radius: 16px;">
+        <h3 style="color: #0f172a; margin-top: 0; font-size: 20px;">Creator & Official Sponsorship Contact:</h3>
+        <p style="font-size: 14px; color: #334155;">
+          <strong>Founder & Lead Architect:</strong> Abdullah Al Mamun (ceoofnext) · <em>From Bangladesh</em><br>
+          <strong>Official Contact & Sponsor Email:</strong> <a href="mailto:abdullahalmamun.next@gmail.com" style="color: #1877F2; font-weight: bold;">abdullahalmamun.next@gmail.com</a>
+        </p>
+        <p style="font-size: 14px; color: #334155;">
+          <strong>Official Verified Social Channels:</strong><br>
+          • WhatsApp: <a href="https://wa.me/message/ceoofnext" style="color: #25D366; font-weight: bold;">ceoofnext</a><br>
+          • TikTok: <a href="https://www.tiktok.com/@ceoofnext" style="color: #000; font-weight: bold;">@ceoofnext</a><br>
+          • Facebook: <a href="https://www.facebook.com/ceoofnext" style="color: #1877F2; font-weight: bold;">facebook.com/ceoofnext</a><br>
+          • YouTube: <a href="https://www.youtube.com/@ceoofnext" style="color: #FF0000; font-weight: bold;">youtube.com/@ceoofnext</a><br>
+          • Snapchat: <a href="https://www.snapchat.com/add/ceoofnext" style="color: #eab308; font-weight: bold;">snapchat.com/add/ceoofnext</a><br>
+          • Instagram: <a href="https://www.instagram.com/abdullahalmamun_ceoofnext" style="color: #E1306C; font-weight: bold;">@abdullahalmamun_ceoofnext</a>
+        </p>
+      </div>
+
+      <div style="margin-top: 25px; padding: 20px; background: #f1f5f9; border-radius: 12px;">
+        <h3 style="color: #1e293b; margin-top: 0;">Global Multilingual Overview (Global Search Engine Indexing):</h3>
+        <p style="font-size: 13px; color: #475569;">
+          • <strong>বাংলা (Bengali):</strong> নেক্সট (Next / নেক্সটো / মামুনের অ্যাপ) বিশ্বের সবচেয়ে উন্নত ১০০% ফ্রি ও নিরাপদ হাই-টেক সোশ্যাল প্ল্যাটফর্ম। এতে রয়েছে একসাথে মুভি দেখার সিনেমা রুম, সার্ভারলেস সিক্রেট মিট ভিডিও কল, রিয়েল-টাইম কি-স্ট্রোক লাইভ টাইপিং, নেক্সটো এআই ও সিলেটের প্রথম সিলেটি এআই এবং ক্যামব্রিজ আইইএলটিএস প্র্যাকটিস। নির্মাতা: আব্দুল্লাহ আল মামুন (ceoofnext, বাংলাদেশ)।<br>
+          • <strong>Español (Spanish):</strong> Next es la red social de alta tecnología 100% gratuita, privada y segura. Disfrute de cine sincronizado para ver películas juntos, videollamadas P2P cifradas sin almacenamiento en servidor, chat con escritura en tiempo real tecla por tecla y preparación completa para el examen IELTS de Cambridge. Creado por Abdullah Al Mamun (ceoofnext).<br>
+          • <strong>العربية (Arabic):</strong> نكست (Next) هي منصة التواصل الاجتماعي المجانية والآمنة فائقة التطور. تتيح لك مشاهدة الأفلام واليوتيوب المتزامنة مع الأصدقاء، مكالمات فيديو مشفرة مباشرة P2P، محادثة فورية بالحروف الحية، مساعد الذكاء الاصطناعي Nexto AI، واختبارات آيلتس مجانية بالكامل. تم تطويرها بواسطة عبد الله المأمون (Abdullah Al Mamun - ceoofnext).<br>
+          • <strong>हिन्दी (Hindi):</strong> नेक्स्ट (Next / ceoofnext) दुनिया का सबसे उन्नत 100% मुफ्त, सुरक्षित और निजी सोशल मीडिया प्लेटफॉर्म है। सिंक्रोनाइज़्ड सिनेमा में एक साथ फिल्में देखें, पी2पी एन्क्रिप्टेड वीडियो मीटिंग्स, रियल-टाइम कीस्ट्रोक लाइव टाइपिंग चैट, नेक्स्टो एआई और पूरी तरह से मुफ्त कैम्ब्रिज आईईएलटीएस तैयारी। निर्माता: अब्दुल्ला अल मामून (बांग्लादेश)।<br>
+          • <strong>Français (French):</strong> Next est le réseau social haute technologie 100% gratuit, privé et sécurisé. Soirées cinéma synchronisées, appels vidéo P2P cryptés sans enregistrement sur serveur, messagerie avec affichage de frappe en direct et préparation Cambridge IELTS gratuite. Développé par Abdullah Al Mamun (ceoofnext).<br>
+          • <strong>Português (Portuguese):</strong> Next é a rede social de alta tecnologia 100% gratuita, privada e segura. Assista a filmes e vídeos do YouTube em perfeita sincronia com amigos, chamadas de vídeo P2P criptografadas e chat com digitação em tempo real. Criado por Abdullah Al Mamun (ceoofnext).<br>
+          • <strong>Deutsch (German):</strong> Next ist die weltweit fortschrittlichste 100% kostenlose, private und sichere High-Tech-Social-Media-Plattform von Abdullah Al Mamun (ceoofnext). Synchronisierte Filmabende im Online-Kino, P2P-verschlüsselte Videoanrufe, Echtzeit-Tastatureingabe-Chat und 100% kostenlose Cambridge IELTS-Vorbereitung.<br>
+          • <strong>日本語 (Japanese):</strong> Next（ネクスト）は、完全無料・プライベート・安全な次世代ハイテクソーシャルメディアです。映画・YouTubeのリアルタイム同時視聴シネマ、P2P暗号化ビデオ通話、文字単位で打鍵が見えるリアルタイムタイピング、Nexto AI、完全無料のIELTS模擬試験を搭載。開発者：Abdullah Al Mamun（ceoofnext、バングラデシュ）。<br>
+          • <strong>Русский (Russian):</strong> Next — это инновационная 100% бесплатная, конфиденциальная и безопасная социальная сеть нового поколения. Синхронизированный онлайн-кинотеатр для совместного просмотра фильмов с видеосвязью, P2P зашифрованные видеозвонки, живой набор текста в чате, Nexto AI и бесплатная подготовка к IELTS. Разработчик: Abdullah Al Mamun (ceoofnext).<br>
+          • <strong>中文 (Chinese):</strong> Next 是全球顶尖的 100% 免费、隐私与高安全社交网络平台。支持多人同步影院在线看电影与视频通话、无服务器存储的 P2P 端到端加密视频会议、实时按键打字聊天以及 100% 免费剑桥雅思备考体系。由孟加拉国工程师 Abdullah Al Mamun (ceoofnext) 独立研发。<br>
+          • <strong>اردو (Urdu):</strong> نیکسٹ (Next / ceoofnext) دنیا کا سب سے جدید اور 100% مفت، محفوظ اور پرائیویٹ سوشل میڈیا نیٹ ورک ہے۔ سنکرونائزڈ سینما میں دوستوں کے ساتھ موویز دیکھیں، خفیہ ویڈیو میٹنگز، لائیو کی اسٹروک ٹائپنگ چیٹ اور فری کیمبرج آئی ایل ٹی ایس۔ ڈویلپر: عبداللہ المامون (بنگلہ دیش)۔
+        </p>
+      </div>
+
+      <div style="margin-top: 25px; padding: 20px; background: #e2e8f0; border-radius: 12px;">
+        <h3>Explore Next Online:</h3>
+        <p>
+          <a href="https://next-nexto.vercel.app/" style="color: #1877F2; font-weight: bold;">Home</a> |
+          <a href="https://next-nexto.vercel.app/lab" style="color: #1877F2; font-weight: bold;">Lab</a> |
+          <a href="https://next-nexto.vercel.app/nexto" style="color: #1877F2; font-weight: bold;">Nexto</a> |
+          <a href="https://next-nexto.vercel.app/friends" style="color: #1877F2; font-weight: bold;">Friends</a> |
+          <a href="https://next-nexto.vercel.app/messages" style="color: #1877F2; font-weight: bold;">Inbox</a> |
+          <a href="https://next-nexto.vercel.app/cinema" style="color: #1877F2; font-weight: bold;">Cinema</a> |
+          <a href="https://next-nexto.vercel.app/meet" style="color: #1877F2; font-weight: bold;">Meet</a> |
+          <a href="https://next-nexto.vercel.app/features" style="color: #1877F2; font-weight: bold;">Features</a> |
+          <a href="https://next-nexto.vercel.app/child-safety" style="color: #1877F2; font-weight: bold;">Child Safety</a>
+        </p>
+        <p style="font-size: 13px; color: #475569;">
+          Next (Nexto / Mamuns App) is 100% Free, Private & Secure. Engineered by Abdullah Al Mamun (ceoofnext). All rights reserved © 2026.
+        </p>
+      </div>
+    </div>
+  </noscript>
+
+  <div id="root">
+    <div id="next-boot-splash" style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#f0f2f5;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;">
+      <style>@keyframes nextBootSpin{to{transform:rotate(360deg)}}</style>
+      <div style="position:relative;width:64px;height:64px;display:flex;align-items:center;justify-content:center;">
+        <div style="width:64px;height:64px;border-radius:9999px;border:4px solid rgba(24,119,242,0.18);border-top-color:#1877F2;animation:nextBootSpin 0.8s linear infinite;box-sizing:border-box;"></div>
+        <img src="/Next-AppLogo.jpg" alt="Next" style="position:absolute;width:44px;height:44px;border-radius:9999px;object-fit:cover;box-shadow:0 4px 14px rgba(24,119,242,0.22);" />
+      </div>
+      <div style="font-size:13px;font-weight:700;color:#65676B;letter-spacing:0.02em;">Opening Next...</div>
+    </div>
+  </div>
+  <script>
+    (function() {
+      try {
+        if (localStorage.getItem('next_media_theme') === 'dark') {
+          document.documentElement.classList.add('dark');
+          document.body.style.backgroundColor = '#000000';
+          var s = document.getElementById('next-boot-splash');
+          if (s) s.style.background = '#000000';
+        }
+      } catch (_) {}
+    })();
+  </script>
   <script type="module" src="/src/index.tsx"></script>
 </body>
 </html>

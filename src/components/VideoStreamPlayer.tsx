@@ -1,4 +1,4 @@
-import React, { useRef, useLayoutEffect } from 'react';
+import React, { useRef, useEffect } from 'react';
 
 interface VideoStreamPlayerProps {
   stream?: MediaStream | null;
@@ -21,20 +21,27 @@ export const VideoStreamPlayer: React.FC<VideoStreamPlayerProps> = ({
 }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     const el = videoRef.current;
     if (!el) return;
 
-    if (stream) {
-      if (el.srcObject !== stream) {
-        el.srcObject = stream;
+    try {
+      if (stream) {
+        if (el.srcObject !== stream) {
+          el.srcObject = stream;
+        }
+        const playPromise = el.play();
+        if (playPromise !== undefined) {
+          playPromise.catch((err) => {
+            // Auto-play was prevented (often due to autoplay policy on unmuted video)
+            console.warn('VideoStreamPlayer autoplay catch:', err);
+          });
+        }
+      } else {
+        el.srcObject = null;
       }
-      el.play().catch((err) => {
-        // Auto-play was prevented (often due to autoplay policy on unmuted video)
-        console.warn('VideoStreamPlayer autoplay catch:', err);
-      });
-    } else {
-      el.srcObject = null;
+    } catch (err) {
+      console.warn('VideoStreamPlayer stream assignment error:', err);
     }
   }, [stream]);
 

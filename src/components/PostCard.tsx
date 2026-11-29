@@ -5,11 +5,12 @@ import { ThumbsUp, MessageSquare, Trash2, Eye, Send, MessageCircle, Share2, Clap
 import { Link, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { db } from '@/lib/firebase';
-import { doc, getDoc, setDoc, deleteDoc, updateDoc, collection, query, where, getDocs, addDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, deleteDoc, updateDoc, collection, query, where, getDocs, addDoc, increment } from 'firebase/firestore';
 import { useAuth, useTheme } from '@/contexts/AuthContext';
 import { VerifiedBadge } from '@/components/VerifiedBadge';
 import ZoomableImage from '@/components/ZoomableImage';
 import { ProfileAvatar } from '@/components/ProfileAvatar';
+import { AvatarWithStatusMenu } from '@/components/status/AvatarWithStatusMenu';
 import VideoPlayer from '@/components/VideoPlayer';
 import EmbedPlayer from '@/components/EmbedPlayer';
 import ConfirmDialog from '@/components/ConfirmDialog';
@@ -26,7 +27,7 @@ interface PostCardProps {
 
 const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCardProps) => {
   const { currentUser } = useAuth();
-  const { soundEffects, hapticFeedback, autoplayVideos, saveDataMode } = useTheme();
+  const { soundEffects, hapticFeedback, autoplayVideos, saveDataMode, compactFeed } = useTheme();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [comment, setComment] = useState('');
@@ -46,22 +47,61 @@ const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCar
   
   const cardRef = useRef<HTMLDivElement>(null);
 
-    useEffect(() => {
-    let unmounted = false;
-    // Avoid N+1 Firebase read - rely on initialIsLiked or likes array if provided
-    if (initialIsLiked) setIsLiked(true);
-    return () => { unmounted = true; };
+  useEffect(() => {
+    setIsLiked(Boolean(initialIsLiked));
   }, [post.id, currentUser?.id, initialIsLiked]);
 
   const loadCommentsOnDemand = async () => {
-    if (hasFetchedComments) return;
     try {
        const cSnap = await getDocs(query(collection(db, 'comments'), where('post_id', '==', post.id)));
        const commentsData = await Promise.all(cSnap.docs.map(async cd => {
           const cdData = cd.data();
-          const uDoc = await getDoc(doc(db, 'profiles', cdData.user_id));
-          return { id: cd.id, ...cdData, profiles: uDoc.exists() ? uDoc.data() : null };
+          let profileData = null;
+          
+          // 1. Try embedded zero-read data
+          if (cdData.author_name) {
+             profileData = {
+                display_name: cdData.author_name,
+                username: cdData.author_username || 'user',
+                avatar_url: cdData.author_avatar || ''
+             };
+          }
+          
+          // 2. Try zero-read local indexedDB cache
+          if (!profileData) {
+             const { localDB } = await import('@/lib/dexie');
+             try {
+                const cached = await localDB.users.get(cdData.user_id);
+                if (cached) {
+                   profileData = {
+                      display_name: cached.display_name || cached.name || 'User',
+                      username: cached.username || 'user',
+                      avatar_url: cached.avatar_url || cached.avatar || ''
+                   };
+                }
+             } catch(e) {}
+          }
+          
+          // 3. Fallback to Firebase
+          if (!profileData) {
+             try {
+               const uDoc = await getDoc(doc(db, 'profiles', cdData.user_id));
+               if (uDoc.exists()) profileData = uDoc.data();
+             } catch(e) {}
+          }
+
+          return { 
+            id: cd.id, 
+            ...cdData, 
+            profiles: profileData || {
+              display_name: 'User',
+              username: 'user',
+              avatar_url: ''
+            }
+          };
        }));
+       
+       commentsData.sort((a: any, b: any) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime());
        setLocalComments(commentsData);
        setCommentsCount(commentsData.length);
        setHasFetchedComments(true);
@@ -83,30 +123,41 @@ const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCar
     }
   }, [onObserve]);
 
-  // Sync local state if post prop changes from server
+  // Sync local state if post prop changes from server, without clearing loaded comments
   useEffect(() => {
     setIsLiked(post.likes?.some((l: any) => l.user_id === currentUser?.id));
-    setLikesCount(post.likes?.length || 0);
-    setLocalComments(post.comments || []);
-  }, [post.likes, post.comments, currentUser?.id]);
+    if (post.like_count !== undefined) setLikesCount(post.like_count);
+    else if (post.likes?.length !== undefined) setLikesCount(post.likes.length);
+    
+    if (post.comment_count !== undefined && !hasFetchedComments) {
+      setCommentsCount(post.comment_count);
+    }
+    if (!hasFetchedComments && Array.isArray(post.comments) && post.comments.length > 0) {
+      setLocalComments(post.comments);
+    }
+  }, [post.likes, post.like_count, post.comment_count, post.comments, currentUser?.id, hasFetchedComments]);
+
+  const openAuthModal = useGlobalStore((state) => state.openAuthModal);
 
   const handleLike = async () => {
     if (!currentUser) {
-      window.location.href = `/login?returnUrl=${encodeURIComponent(`/post/${post.id}`)}`;
+      openAuthModal(() => handleLike(), 'Sign in to like this post and join the conversation');
       return;
     }
-    // Optimistic update
-    const newIsLiked = !isLiked;
+    // Optimistic update (capture previous state cleanly for deterministic rollback)
+    const prevLiked = Boolean(isLiked);
+    const prevCount = likesCount;
+    const prevLikes = Array.isArray(post.likes) ? post.likes : [];
+    const newIsLiked = !prevLiked;
     setIsLiked(newIsLiked);
-    const newLikesCount = newIsLiked ? likesCount + 1 : likesCount - 1;
-    setLikesCount(newLikesCount);
+    setLikesCount(Math.max(0, prevCount + (newIsLiked ? 1 : -1)));
     
     // Update global store
-    const { updatePostOptimistic } = (await import('@/store/useGlobalStore')).useGlobalStore.getState();
+    const { updatePostOptimistic } = useGlobalStore.getState();
     updatePostOptimistic(post.id, { 
       likes: newIsLiked 
-        ? [...(post.likes || []), { user_id: currentUser.id }] 
-        : (post.likes || []).filter((l: any) => l.user_id !== currentUser.id)
+        ? [...prevLikes, { user_id: currentUser.id }] 
+        : prevLikes.filter((l: any) => l.user_id !== currentUser.id)
     });
 
     if (newIsLiked) {
@@ -115,24 +166,27 @@ const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCar
     }
     
     try {
-      const likesRef = collection(db, 'likes');
-      const q = query(likesRef, where('post_id', '==', post.id), where('user_id', '==', currentUser.id));
-      const snap = await getDocs(q);
+      const likeId = `${post.id}_${currentUser.id}`;
+      const likeDocRef = doc(db, 'likes', likeId);
 
-      if (isLiked) {
-        // Delete like
-        snap.forEach(async (d) => {
-           await deleteDoc(doc(db, 'likes', d.id));
-        });
+      if (prevLiked) {
+        // Delete like using deterministic ID
+        await deleteDoc(likeDocRef);
       } else {
-        // Insert like
-        if (snap.empty) {
-           await addDoc(likesRef, { post_id: post.id, user_id: currentUser.id, created_at: new Date().toISOString() });
-        }
+        // Insert like using deterministic ID
+        await setDoc(likeDocRef, { post_id: post.id, user_id: currentUser.id, created_at: new Date().toISOString() });
+        
         if (post.user_id !== currentUser.id) {
+          const senderName = currentUser.display_name || currentUser.username || 'Someone';
+          const usernameTag = currentUser.username ? ` (@${currentUser.username})` : '';
+
           await addDoc(collection(db, 'notifications'), {
             user_id: post.user_id,
             sender_id: currentUser.id,
+            sender_name: senderName,
+            sender_username: currentUser.username || '',
+            sender_avatar: currentUser.avatar_url || '',
+            post_id: post.id,
             type: 'like',
             is_read: false,
             created_at: new Date().toISOString()
@@ -140,9 +194,17 @@ const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCar
           
           triggerNotification(
             post.user_id,
-            'New Like',
-            `${currentUser.display_name || 'Someone'} liked your post.`,
-            { type: 'like', post_id: post.id, sender_id: currentUser.id }
+            `${senderName}${usernameTag}`,
+            'liked your post.',
+            {
+              type: 'like',
+              post_id: post.id,
+              sender_id: currentUser.id,
+              sender_name: senderName,
+              sender_username: currentUser.username || '',
+              sender_avatar: currentUser.avatar_url || '',
+              url: `/post/${post.id}`
+            }
           );
 
           queryClient.invalidateQueries({ queryKey: ['notifications', post.user_id] });
@@ -151,9 +213,11 @@ const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCar
       queryClient.invalidateQueries({ queryKey: ['posts'] });
       queryClient.invalidateQueries({ queryKey: ['userPosts'] });
     } catch (error) {
-      // Revert on failure
-      setIsLiked(isLiked);
-      setLikesCount(post.likes?.length || 0);
+      // Revert cleanly to pre-click state on failure
+      setIsLiked(prevLiked);
+      setLikesCount(prevCount);
+      updatePostOptimistic(post.id, { likes: prevLikes });
+      toast.error('Failed to update like');
       console.error("Failed to toggle like", error);
     }
   };
@@ -193,58 +257,108 @@ const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCar
       e.preventDefault();
       e.stopPropagation();
     }
-    if (!currentUser) {
-      window.location.href = `/login?returnUrl=${encodeURIComponent(`/post/${post.id}`)}`;
-      return;
-    }
     toggleComments();
   };
 
   const handleComment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!comment.trim() || !currentUser) return;
+    if (!comment.trim()) return;
+    if (!currentUser) {
+      openAuthModal(() => handleComment(e), 'Sign in to write a comment on this post');
+      return;
+    }
     
+    const commentText = comment.trim();
+    setComment('');
+
     // Optimistic comment
     const newComment = {
-      id: `temp-${Date.now()}`,
+      id: `comment-${Date.now()}`,
       post_id: post.id,
       user_id: currentUser.id,
-      content: comment,
+      content: commentText,
       created_at: new Date().toISOString(),
-      profiles: currentUser
+      profiles: {
+        id: currentUser.id,
+        display_name: currentUser.display_name || 'User',
+        username: currentUser.username || 'user',
+        avatar_url: currentUser.avatar_url || '',
+        is_verified: currentUser.is_verified || false
+      }
     };
     
     setLocalComments(prev => [...prev, newComment]);
     setCommentsCount(c => c + 1);
-    const commentText = comment;
-    setComment('');
+    setHasFetchedComments(true);
 
     try {
-      await addDoc(collection(db, 'comments'), { post_id: post.id, user_id: currentUser.id, content: commentText, created_at: new Date().toISOString() });
+      const docRef = await addDoc(collection(db, 'comments'), { 
+        post_id: post.id, 
+        user_id: currentUser.id, 
+        content: commentText, 
+        created_at: newComment.created_at,
+        author_name: currentUser.display_name || 'User',
+        author_username: currentUser.username || 'user',
+        author_avatar: currentUser.avatar_url || '',
+        author_verified: Boolean(currentUser.is_verified)
+      });
+
+      // Update with real Firestore ID
+      setLocalComments(prev => prev.map(c => c.id === newComment.id ? { ...c, id: docRef.id } : c));
+
+      // Atomic increment on Firestore posts document
+      try {
+        await updateDoc(doc(db, 'posts', post.id), {
+          comment_count: increment(1)
+        });
+      } catch (e) {}
+
+      // Update global store
+      const { updatePostOptimistic } = useGlobalStore.getState();
+      updatePostOptimistic(post.id, { 
+        comment_count: (post.comment_count || 0) + 1,
+        comments: [...(post.comments || []), { ...newComment, id: docRef.id }]
+      });
+
       if (post.user_id !== currentUser.id) {
+        const senderName = currentUser.display_name || currentUser.username || 'Someone';
+        const usernameTag = currentUser.username ? ` (@${currentUser.username})` : '';
+
         await addDoc(collection(db, 'notifications'), {
           user_id: post.user_id,
           sender_id: currentUser.id,
+          sender_name: senderName,
+          sender_username: currentUser.username || '',
+          sender_avatar: currentUser.avatar_url || '',
+          post_id: post.id,
           type: 'comment',
+          content: commentText,
           is_read: false,
           created_at: new Date().toISOString()
-        });
+        }).catch(() => {});
         
         triggerNotification(
           post.user_id,
-          'New Comment',
-          `${currentUser.display_name || 'Someone'} commented: ${commentText}`,
-          { type: 'comment', post_id: post.id, sender_id: currentUser.id }
+          `${senderName}${usernameTag}`,
+          `commented: "${commentText.slice(0, 35)}..."`,
+          {
+            type: 'comment',
+            post_id: post.id,
+            sender_id: currentUser.id,
+            sender_name: senderName,
+            sender_username: currentUser.username || '',
+            sender_avatar: currentUser.avatar_url || '',
+            url: `/post/${post.id}`
+          }
         );
 
         queryClient.invalidateQueries({ queryKey: ['notifications', post.user_id] });
       }
-      queryClient.invalidateQueries({ queryKey: ['posts'] });
-      queryClient.invalidateQueries({ queryKey: ['userPosts'] });
     } catch (error) {
-      // Revert on error
-      setLocalComments(post.comments || []);
+      setLocalComments(prev => prev.filter(c => c.id !== newComment.id));
+      setCommentsCount(c => Math.max(0, c - 1));
       console.error("Failed to post comment", error);
+      toast.error("Failed to send comment");
     }
   };
 
@@ -317,20 +431,29 @@ const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCar
     }
   };
 
+  const resolvedMediaUrl = post.media_url || post.image_url || post.video_url || '';
+  const resolvedMediaType = post.media_type || (post.image_url ? 'image' : (post.video_url ? 'video' : 'text'));
+
   return (
-    <div ref={cardRef} data-post-id={post.id} style={{ contentVisibility: 'auto', containIntrinsicSize: '0 500px' }} className="bg-white dark:bg-black rounded-xl shadow-sm border border-gray-200 dark:border-gray-800 overflow-hidden transition-all">
-      <div className="p-4 flex justify-between items-center">
-        <Link to={`/profile/${post.profiles?.username || 'unknown'}`} className="flex gap-3 hover:opacity-80 transition-opacity">
-          <ProfileAvatar userId={post.user_id} defaultAvatar={post.profiles?.avatar_url || post.profiles?.avatar} name={post.profiles?.display_name || post.profiles?.name} className="w-[40px] h-[40px] rounded-full object-cover border border-gray-200 dark:border-gray-800" />
-          <div>
+    <div ref={cardRef} data-post-id={post.id} className="bg-white dark:bg-black rounded-xl shadow-sm border border-gray-200 dark:border-gray-800 overflow-hidden transition-all">
+      <div className={`${compactFeed ? 'px-3 py-2.5' : 'p-4'} flex justify-between items-center`}>
+        <div className="flex items-center gap-3">
+          <AvatarWithStatusMenu
+            userId={post.user_id}
+            avatarUrl={post.profiles?.avatar_url || post.profiles?.avatar}
+            displayName={post.profiles?.display_name || post.profiles?.name || 'User'}
+            avatarClassName="w-[40px] h-[40px] rounded-full object-cover border border-gray-200 dark:border-gray-800"
+            onNoStatusClick={() => navigate(`/profile/${post.profiles?.username || post.user_id || 'unknown'}`)}
+          />
+          <Link to={`/profile/${post.profiles?.username || post.user_id || 'unknown'}`} className="hover:opacity-80 transition-opacity">
             <p className="font-bold text-[15px] text-gray-900 dark:text-white leading-tight flex items-center gap-2">
               {post.profiles?.display_name || post.profiles?.name || 'User'}
               {post.profiles?.is_verified && <VerifiedBadge />}
               {post.category && <span className="text-[10px] bg-orange-50 dark:bg-orange-900/20 text-orange-600 dark:text-orange-400 px-2 py-0.5 rounded-full border border-orange-100 dark:border-orange-800">{post.category}</span>}
             </p>
             <p className="text-[12px] text-gray-500 dark:text-gray-400 font-medium">{formatTime(post.created_at || new Date().toISOString(), { showYear: true })}</p>
-          </div>
-        </Link>
+          </Link>
+        </div>
         
         <div className="relative">
           <button onClick={() => setShowMenu(!showMenu)} className="p-2 text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-full transition-colors">
@@ -345,7 +468,7 @@ const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCar
                   onClick={async () => {
                     setShowMenu(false);
                     try {
-                      const { localDB } = require('@/lib/dexie');
+                      const { localDB } = await import('@/lib/dexie');
                       await localDB.saved_content.put({
                         id: post.id,
                         media_url: post.media_url || '',
@@ -394,15 +517,15 @@ const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCar
         </div>
 
       </div>
-      <p className="px-4 pb-3 text-[15px] text-gray-800 dark:text-gray-200 leading-relaxed font-medium">{post.content}</p>
-      {post.media_url && (
+      <p className={`${compactFeed ? 'px-3 pb-2 text-[14px] leading-snug' : 'px-4 pb-3 text-[15px] leading-relaxed'} text-gray-800 dark:text-gray-200 font-medium`}>{post.content}</p>
+      {resolvedMediaUrl && (
         <div className="bg-black flex items-center justify-center">
-          {post.media_url.includes('/embed/') || post.media_url.includes('plugins/video.php') ? (
-            <EmbedPlayer src={post.media_url} />
-          ) : post.media_type === 'image' ? (
-            <ZoomableImage src={post.media_url} className="w-full max-h-[600px] object-contain" referrerPolicy="no-referrer" />
+          {resolvedMediaUrl.includes('/embed/') || resolvedMediaUrl.includes('plugins/video.php') || resolvedMediaUrl.includes('youtube.com/watch') || resolvedMediaUrl.includes('youtu.be/') ? (
+            <EmbedPlayer src={resolvedMediaUrl} />
+          ) : resolvedMediaType === 'image' ? (
+            <ZoomableImage src={resolvedMediaUrl} className={`w-full ${compactFeed ? 'max-h-[340px]' : 'max-h-[600px]'} object-contain`} referrerPolicy="no-referrer" />
           ) : (
-            <VideoPlayer src={post.media_url} className="w-full max-h-[600px]" />
+            <VideoPlayer src={resolvedMediaUrl} className={`w-full ${compactFeed ? 'max-h-[340px]' : 'max-h-[600px]'}`} />
           )}
         </div>
       )}
@@ -429,11 +552,11 @@ const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCar
           <div className="max-h-60 overflow-y-auto py-2 space-y-3 scrollbar-hide">
             {localComments.map((c: any, index: number) => (
               <div key={c.id || index} className="flex gap-2">
-                <Link to={`/profile/${c.profiles?.username || 'unknown'}`}>
+                <Link to={`/profile/${c.profiles?.username || c.user_id || 'unknown'}`}>
                   <ProfileAvatar userId={c.user_id} defaultAvatar={c.profiles?.avatar_url} name={c.profiles?.display_name} className="w-[32px] h-[32px] rounded-full object-cover border border-gray-200 dark:border-gray-800" />
                 </Link>
                 <div className="bg-white dark:bg-black px-3 py-2 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-800 flex-1">
-                  <Link to={`/profile/${c.profiles?.username || 'unknown'}`} className="font-bold text-[13px] text-gray-900 dark:text-white hover:underline flex items-center gap-1">
+                  <Link to={`/profile/${c.profiles?.username || c.user_id || 'unknown'}`} className="font-bold text-[13px] text-gray-900 dark:text-white hover:underline flex items-center gap-1">
                     {c.profiles?.display_name || 'User'}
                     {c.profiles?.is_verified && <VerifiedBadge size={12} />}
                   </Link>

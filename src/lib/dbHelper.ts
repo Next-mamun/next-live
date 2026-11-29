@@ -1,11 +1,23 @@
-import { addDoc, collection, doc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { addDoc, collection } from 'firebase/firestore';
 import { db } from './firebase';
 import { supabase } from './supabase';
-import { localDB } from './dexie';
-import { useGlobalStore } from '@/store/useGlobalStore';
+import { localDB, saveLocalConversation } from './dexie';
 
 const DB_SWITCH_KEY = 'next_media_db_fallback';
-const DB_SWITCH_EXPIRY = 24 * 60 * 60 * 1000; // 24 hours
+const DB_SWITCH_EXPIRY = 2 * 60 * 1000; // 2 minutes temporary fallback only
+
+const safeUuid = (): string => {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+  } catch {}
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+};
 
 export const getActiveDB = (): 'firebase' | 'supabase' => {
   try {
@@ -22,6 +34,12 @@ export const getActiveDB = (): 'firebase' | 'supabase' => {
     // Ignore parse errors
   }
   return 'firebase';
+};
+
+export const clearDBFallback = () => {
+  try {
+    localStorage.removeItem(DB_SWITCH_KEY);
+  } catch {}
 };
 
 export const switchDB = (from: 'firebase' | 'supabase') => {
@@ -46,44 +64,39 @@ export const dualWritePost = async (postData: any) => {
   try {
     postRef = await addDoc(collection(db, 'posts'), postData);
   } catch (err) {
-    console.error("Firebase write failed, switching DB:", err);
-    switchDB('firebase');
+    console.error("Firebase write failed:", err);
   }
-  
-  // 2. Write to Supabase (Backup)
+
+  // 2. Write to Supabase (Backup with schema-safe fields)
   try {
-    const supabaseData = { ...postData };
-    if (supabaseData.created_at && typeof supabaseData.created_at !== 'string' && supabaseData.created_at.toDate) {
-       supabaseData.created_at = supabaseData.created_at.toDate().toISOString();
-    } else if (!supabaseData.created_at || supabaseData.created_at?.isEqual) {
-       supabaseData.created_at = new Date().toISOString();
+    let createdIso = new Date().toISOString();
+    if (postData.created_at && typeof postData.created_at === 'string') {
+      createdIso = postData.created_at;
+    } else if (postData.created_at?.toDate) {
+      try { createdIso = postData.created_at.toDate().toISOString(); } catch {}
     }
 
-    if (!supabaseData.user_id && supabaseData.userId) {
-      supabaseData.user_id = supabaseData.userId;
-    }
-    
-    const payload: any = {
-      ...supabaseData
+    const userId = postData.user_id || postData.userId;
+    const basePayload: Record<string, any> = {
+      id: postRef?.id || safeUuid(),
+      user_id: userId,
+      content: postData.content || '',
+      media_url: postData.media_url || postData.image_url || postData.video_url || null,
+      media_type: postData.media_type || 'text',
+      created_at: createdIso,
     };
 
-    if (postRef?.id) {
-      payload.id = postRef.id;
-    } else {
-      payload.id = crypto.randomUUID();
-    }
+    const fullPayload = postData.category
+      ? { ...basePayload, category: postData.category }
+      : basePayload;
 
-    delete payload.views;
-    delete payload.source_type;
-    delete payload.youtube_id;
-    delete payload.firebase_id;
-
-    const { error } = await supabase.from('posts').insert(payload);
-    if (error) {
-      console.warn('Supabase dual-write error (posts):', error.message || error);
-      if (!postRef) throw error; // If Firebase also failed, throw the error
-    } else {
-      console.log('Successfully written to Supabase posts!');
+    const { error } = await supabase.from('posts').insert(fullPayload);
+    if (error && postData.category && (error.message || '').toLowerCase().includes('category')) {
+      const { error: retryErr } = await supabase.from('posts').insert(basePayload);
+      if (retryErr && !postRef) throw retryErr;
+    } else if (error) {
+      console.warn('Supabase dual-write warning (posts):', error.message || error);
+      if (!postRef) throw error;
     }
   } catch (error) {
     console.error('Supabase dual-write catch (posts):', error);
@@ -92,17 +105,25 @@ export const dualWritePost = async (postData: any) => {
   return postRef || { id: 'supa-' + Date.now().toString() };
 };
 
-export const dualWriteMessage = async (messageData: any) => {
-  const msgRefId = messageData.id || crypto.randomUUID();
-  
+/**
+ * Writes a chat message directly to Dexie (instant local cache) and Supabase `messages` (100% Supabase, no Firestore).
+ */
+export const writeSupabaseMessage = async (messageData: any) => {
+  const msgRefId = messageData.id || safeUuid();
+
   let createdAtStr = new Date().toISOString();
   if (messageData.created_at && typeof messageData.created_at === 'string') {
     createdAtStr = messageData.created_at;
   } else if (messageData.created_at?.toDate) {
     createdAtStr = messageData.created_at.toDate().toISOString();
+  } else if (typeof messageData.local_created_at === 'string') {
+    createdAtStr = messageData.local_created_at;
   }
 
-  const chatId = messageData.chat_id || messageData.chatId || [messageData.sender_id, messageData.receiver_id].sort().join('_');
+  const isGroup = typeof messageData.receiver_id === 'string' && messageData.receiver_id.startsWith('group_');
+  const chatId = isGroup
+    ? messageData.receiver_id
+    : (messageData.chat_id || messageData.chatId || [messageData.sender_id, messageData.receiver_id].sort().join('_'));
 
   let textContent = messageData.text || '';
   if (!textContent && messageData.content) {
@@ -123,9 +144,13 @@ export const dualWriteMessage = async (messageData: any) => {
   const payload: any = {
     ...messageData,
     id: msgRefId,
-    text: textContent || messageData.text || messageData.content || '',
+    text: textContent || messageData.text || (typeof messageData.content === 'string' ? messageData.content : ''),
+    content: messageData.content || textContent || '',
     chatId: chatId,
     chat_id: chatId,
+    is_read: Boolean(messageData.is_read),
+    deleted_for: Array.isArray(messageData.deleted_for) ? messageData.deleted_for : [],
+    deleted_for_everyone: Boolean(messageData.deleted_for_everyone),
     created_at: createdAtStr,
     synced: true
   };
@@ -133,51 +158,45 @@ export const dualWriteMessage = async (messageData: any) => {
   // 1. Dexie Local DB Write for immediate local persistence
   try {
     await localDB.messages.put(payload as any);
+    const partnerId = payload.receiver_id;
+    if (partnerId) {
+      saveLocalConversation({
+        id: partnerId,
+        partner_id: partnerId,
+        last_message: payload,
+        last_message_text: textContent || payload.content || '',
+        last_message_time: createdAtStr,
+        last_sender_id: payload.sender_id
+      }).catch(console.warn);
+    }
   } catch (err) {
     console.warn("Dexie local write error:", err);
   }
 
-  // 2. Primary / Fallback Routing
-  const globalStore = useGlobalStore.getState();
-  let writeSuccess = false;
+  // 2. Persist 100% to Supabase `messages`
+  const supabaseRow: Record<string, any> = {
+    id: msgRefId,
+    sender_id: payload.sender_id,
+    receiver_id: payload.receiver_id,
+    text: payload.text,
+    content: payload.content,
+    chat_id: chatId,
+    is_read: payload.is_read,
+    media_url: payload.media_url || null,
+    media_type: payload.media_type || null,
+    deleted_for: payload.deleted_for,
+    deleted_for_everyone: payload.deleted_for_everyone,
+    created_at: createdAtStr
+  };
 
-  if (globalStore.isSupabaseActive) {
-    try {
-      console.log(`🚀 [Supabase Insert] Writing message to Supabase: ${msgRefId}`);
-      const { data, error } = await supabase.from('messages').insert({
-        id: msgRefId,
-        sender_id: payload.sender_id,
-        receiver_id: payload.receiver_id,
-        text: payload.text,
-        content: payload.content || payload.text,
-        chat_id: chatId,
-        is_read: payload.is_read || false,
-        media_url: payload.media_url || null,
-        media_type: payload.media_type || null,
-        created_at: createdAtStr
-      }).select();
-      
-      if (error) throw error;
-      console.log('✅ [Supabase Insert Success]:', data);
-      writeSuccess = true;
-    } catch (error) {
-      console.error('❌ [Supabase Insert Failed]:', error);
-      globalStore.triggerFirebaseFallback();
-    }
-  }
-
-  if (!globalStore.isSupabaseActive && !writeSuccess) {
-    try {
-      // 3. Fallback to Firebase Firestore
-      const msgRef = doc(db, 'messages', msgRefId);
-      const firebasePayload = { ...payload };
-      delete firebasePayload.synced; // Clean up before sending to FB
-      await setDoc(msgRef, firebasePayload);
-    } catch (firebaseErr) {
-      console.error("Firebase fallback write also failed:", firebaseErr);
-    }
+  const { error } = await supabase.from('messages').insert(supabaseRow);
+  if (error) {
+    console.error('Supabase message insert error:', error);
+    throw error;
   }
 
   return { id: msgRefId };
 };
 
+// Backwards-compatible export alias (now 100% Supabase + Dexie)
+export const dualWriteMessage = writeSupabaseMessage;

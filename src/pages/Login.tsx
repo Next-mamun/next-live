@@ -3,11 +3,14 @@ import React, { useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
 import { auth, db } from '../lib/firebase';
+import { supabase } from '../lib/supabase';
 import { signInWithEmailAndPassword, signInWithPopup, signInWithRedirect, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDoc, setDoc, collection, query, where, getDocs } from 'firebase/firestore';
+import { doc, getDoc, setDoc, updateDoc, deleteField, collection, query, where, getDocs } from 'firebase/firestore';
 import { generateBio } from '../services/geminiService';
+import { syncProfileToSupabase, ensureUniqueUsername, cacheUserInDexie, fetchProfileSmart } from '../lib/profileSync';
 import { User, Lock } from 'lucide-react';
 import { toast } from 'sonner';
+import { normalizeAppRoute } from '@/lib/utils';
 
 const Login: React.FC = () => {
   const [username, setUsername] = useState('');
@@ -20,11 +23,11 @@ const Login: React.FC = () => {
   const location = useLocation();
 
   const searchParams = new URLSearchParams(location.search);
-  const returnUrl = searchParams.get('returnUrl') || '/';
+  const returnUrl = normalizeAppRoute(searchParams.get('returnUrl') || '/');
 
   React.useEffect(() => {
     if (currentUser) {
-      navigate(returnUrl);
+      navigate(returnUrl, { replace: true });
     }
   }, [currentUser, navigate, returnUrl]);
 
@@ -46,14 +49,15 @@ const Login: React.FC = () => {
       try {
         const userDoc = await getDoc(doc(db, 'profiles', result.user.uid));
         if (!userDoc.exists()) {
-          const emailUser = result.user.email?.split('@')[0] || result.user.uid.substring(0, 8);
-          const bio = await generateBio(emailUser);
+          const emailBase = result.user.email?.split('@')[0] || result.user.uid.substring(0, 8);
+          const uniqueUsername = await ensureUniqueUsername(emailBase, result.user.uid);
+          const bio = await generateBio(uniqueUsername);
           const newProfile = {
-             username: emailUser,
-             display_name: result.user.displayName || emailUser,
+             username: uniqueUsername,
+             display_name: result.user.displayName || uniqueUsername,
              email: result.user.email,
              bio: bio,
-             avatar_url: result.user.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${emailUser}`,
+             avatar_url: result.user.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${uniqueUsername}`,
              created_at: new Date().toISOString()
           };
           try {
@@ -61,20 +65,36 @@ const Login: React.FC = () => {
           } catch (e) {
             console.warn("Could not save profile to Firestore (quota?):", e);
           }
-          setCurrentUser({ id: result.user.uid, ...newProfile } as any);
+          const fullProfile = { id: result.user.uid, ...newProfile };
+          await syncProfileToSupabase(fullProfile);
+          await cacheUserInDexie(fullProfile);
+          setCurrentUser(fullProfile as any);
         } else {
-          setCurrentUser({ id: userDoc.id, ...userDoc.data() } as any);
+          const existingProfile = { id: userDoc.id, ...userDoc.data() };
+          await syncProfileToSupabase(existingProfile);
+          await cacheUserInDexie(existingProfile);
+          setCurrentUser(existingProfile as any);
         }
       } catch (dbError) {
         console.warn("Firestore error during Google login (quota exceeded?):", dbError);
-        const emailUser = result.user.email?.split('@')[0] || result.user.uid.substring(0, 8);
-        setCurrentUser({ 
-          id: result.user.uid, 
-          username: emailUser, 
-          email: result.user.email, 
-          display_name: result.user.displayName || emailUser,
-          avatar_url: result.user.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${emailUser}`
-        } as any);
+        const existingSupa = await fetchProfileSmart(result.user.uid);
+        if (existingSupa) {
+          setCurrentUser(existingSupa as any);
+        } else {
+          const emailBase = result.user.email?.split('@')[0] || result.user.uid.substring(0, 8);
+          const uniqueUsername = await ensureUniqueUsername(emailBase, result.user.uid);
+          const fallbackProfile = { 
+            id: result.user.uid, 
+            username: uniqueUsername, 
+            email: result.user.email, 
+            display_name: result.user.displayName || uniqueUsername,
+            avatar_url: result.user.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${uniqueUsername}`,
+            created_at: new Date().toISOString()
+          };
+          await syncProfileToSupabase(fallbackProfile);
+          await cacheUserInDexie(fallbackProfile);
+          setCurrentUser(fallbackProfile as any);
+        }
         toast.success("Logged in, but some data might be delayed (database busy).");
       }
       
@@ -103,33 +123,45 @@ const Login: React.FC = () => {
     }
 
     try {
-      const isEmail = username.includes('@');
+      const trimmedInput = username.trim();
+      const isEmail = trimmedInput.includes('@');
       
       if (isEmail) {
         // Direct email login bypasses initial Firestore lookup
-        const userCredential = await signInWithEmailAndPassword(auth, username, password);
+        const userCredential = await signInWithEmailAndPassword(auth, trimmedInput, password);
         try {
           const profileDoc = await getDoc(doc(db, 'profiles', userCredential.user.uid));
           if (profileDoc.exists()) {
-             setCurrentUser({ id: profileDoc.id, ...profileDoc.data() } as any);
+             const prof = { id: profileDoc.id, ...profileDoc.data() };
+             await syncProfileToSupabase(prof);
+             await cacheUserInDexie(prof);
+             setCurrentUser(prof as any);
           } else {
-             // Fallback if profile doesn't exist but auth succeeded
-             setCurrentUser({ 
+             const supaProf = await fetchProfileSmart(userCredential.user.uid);
+             const resolved = supaProf || { 
                id: userCredential.user.uid, 
-               username: username.split('@')[0], 
-               email: username, 
-               display_name: username.split('@')[0] 
-             } as any);
+               username: trimmedInput.split('@')[0].toLowerCase(), 
+               email: trimmedInput, 
+               display_name: trimmedInput.split('@')[0],
+               created_at: new Date().toISOString()
+             };
+             await syncProfileToSupabase(resolved);
+             await cacheUserInDexie(resolved);
+             setCurrentUser(resolved as any);
           }
         } catch (dbError) {
           console.warn("Firestore error during login (quota exceeded?):", dbError);
-          // Fallback to memory state if DB is unreachable
-          setCurrentUser({ 
+          const supaProf = await fetchProfileSmart(userCredential.user.uid);
+          const resolved = supaProf || { 
             id: userCredential.user.uid, 
-            username: username.split('@')[0], 
-            email: username, 
-            display_name: username.split('@')[0] 
-          } as any);
+            username: trimmedInput.split('@')[0].toLowerCase(), 
+            email: trimmedInput, 
+            display_name: trimmedInput.split('@')[0],
+            created_at: new Date().toISOString()
+          };
+          await syncProfileToSupabase(resolved);
+          await cacheUserInDexie(resolved);
+          setCurrentUser(resolved as any);
           toast.success("Logged in, but some data might be delayed (database busy).");
         }
         
@@ -138,61 +170,83 @@ const Login: React.FC = () => {
         return;
       }
 
-      // If username provided, we must lookup in Firestore
-      let querySnapshot;
+      // Username lookup: Firestore first, Supabase fallback
+      const usernameLower = trimmedInput.toLowerCase();
+      let profileId = '';
+      let profileData: any = null;
+
       try {
-        const q = query(collection(db, 'profiles'), where('username', '==', username.toLowerCase()));
-        querySnapshot = await getDocs(q);
+        const q = query(collection(db, 'profiles'), where('username', '==', usernameLower));
+        const querySnapshot = await getDocs(q);
+        if (!querySnapshot.empty) {
+          profileId = querySnapshot.docs[0].id;
+          profileData = querySnapshot.docs[0].data();
+        }
       } catch (dbError) {
-        console.error("Firestore lookup failed:", dbError);
-        setError('Database is too busy (quota limit). Please log in using your Email address instead.');
-        setLoading(false);
-        return;
+        console.warn("Firestore username lookup failed, checking Supabase:", dbError);
+      }
+
+      if (!profileData) {
+        try {
+          const { data: supaMatch } = await supabase
+            .from('profiles')
+            .select('*')
+            .ilike('username', usernameLower)
+            .limit(1)
+            .maybeSingle();
+          if (supaMatch) {
+            profileId = supaMatch.id;
+            profileData = supaMatch;
+          }
+        } catch (supaErr) {
+          console.warn("Supabase username lookup error:", supaErr);
+        }
       }
        
-      if (querySnapshot.empty) {
+      if (!profileData || !profileId) {
         setError('User not found');
         setLoading(false);
         return;
       }
        
-      const profileDoc = querySnapshot.docs[0];
-      const profileData = profileDoc.data();
-       
-      if (profileData.password === password || profileData.email) {
-        if (profileData.email) {
-           await signInWithEmailAndPassword(auth, profileData.email, password);
-        } else {
-           setCurrentUser({ id: profileDoc.id, ...profileData } as any);
-        }
-        
-        try {
-          const saved = localStorage.getItem('next_saved_accounts');
-          let accounts = saved ? JSON.parse(saved) : [];
-          if (!Array.isArray(accounts)) accounts = [];
-          const newAcc = {
-            id: profileDoc.id,
-            username: profileData.username,
-            display_name: profileData.display_name,
-            email: profileData.email || `${profileData.username}@nextmedia.app`,
-            password: password,
-            avatar_url: profileData.avatar_url || ''
-          };
-          const idx = accounts.findIndex((a: any) => a.id === newAcc.id);
-          if (idx > -1) {
-            accounts[idx] = { ...accounts[idx], ...newAcc };
-          } else {
-            accounts.push(newAcc);
-          }
-          localStorage.setItem('next_saved_accounts', JSON.stringify(accounts));
-        } catch (e) {
-          console.error('Failed to save account to switcher:', e);
-        }
-        
-        navigate(returnUrl);
-      } else {
-        setError('Invalid password');
+      const loginEmail = profileData.email || `${profileData.username}@nextmedia.app`;
+
+      await signInWithEmailAndPassword(auth, loginEmail, password);
+
+      if ('password' in profileData) {
+        updateDoc(doc(db, 'profiles', profileId), { password: deleteField() }).catch(() => {});
       }
+
+      const { password: _removedPwd, ...cleanProfileData } = profileData;
+      const fullProfile = { id: profileId, ...cleanProfileData };
+      await syncProfileToSupabase(fullProfile);
+      await cacheUserInDexie(fullProfile);
+      setCurrentUser(fullProfile as any);
+
+      try {
+        const saved = localStorage.getItem('next_saved_accounts');
+        let accounts = saved ? JSON.parse(saved) : [];
+        if (!Array.isArray(accounts)) accounts = [];
+        accounts = accounts.map(({ password: _p, ...rest }: any) => rest);
+        const newAcc = {
+          id: profileId,
+          username: cleanProfileData.username,
+          display_name: cleanProfileData.display_name,
+          email: loginEmail,
+          avatar_url: cleanProfileData.avatar_url || ''
+        };
+        const idx = accounts.findIndex((a: any) => a.id === newAcc.id);
+        if (idx > -1) {
+          accounts[idx] = { ...accounts[idx], ...newAcc };
+        } else {
+          accounts.push(newAcc);
+        }
+        localStorage.setItem('next_saved_accounts', JSON.stringify(accounts));
+      } catch (e) {
+        console.error('Failed to save account to switcher:', e);
+      }
+
+      navigate(returnUrl);
     } catch (err: any) {
        console.error(err);
        setError('Authentication failed. Are you sure you entered the correct password?');
@@ -246,7 +300,7 @@ const Login: React.FC = () => {
           </button>
 
           <Link 
-            to="/register"
+            to={returnUrl && returnUrl !== '/' ? `/register?returnUrl=${encodeURIComponent(returnUrl)}` : '/register'}
             className="bg-white/5 text-white py-4 rounded-xl text-lg font-bold hover:bg-white/10 transition-all text-center active:scale-[0.98] border border-white/10"
           >
             Create new account
@@ -276,6 +330,17 @@ const Login: React.FC = () => {
             )}
             {isGoogleLoading ? 'Connecting...' : 'Continue with Google'}
           </button>
+
+          <div className="pt-2">
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              className="w-full text-center text-sm font-bold text-gray-400 hover:text-white py-2 transition-colors flex items-center justify-center gap-1.5"
+            >
+              <span>Explore Next as Guest</span>
+              <span className="text-[#1877F2]">→</span>
+            </button>
+          </div>
         </form>
       </div>
     </div>
