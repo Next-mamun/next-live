@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
 import { Image as LucideImage, Video, ThumbsUp, Send, X, CheckCircle, Clapperboard, Link as LinkIcon, Search, Camera, Pencil } from 'lucide-react';
 import { VerifiedBadge } from '@/components/VerifiedBadge';
 import ZoomableImage from '@/components/ZoomableImage';
@@ -10,53 +11,25 @@ import { db } from '../lib/firebase';
 import { doc, getDoc, updateDoc, collection, query, where, getDocs, limit, increment } from 'firebase/firestore';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQueryClient, useQuery } from '@tanstack/react-query';
-
-const CameraCapture = lazy(() => import('@/components/MediaTools').then(m => ({ default: m.CameraCapture })));
-const MediaEditor = lazy(() => import('@/components/MediaTools').then(m => ({ default: m.MediaEditor })));
+import { CameraCapture, MediaEditor } from '@/components/MediaTools';
 
 import PostCard from '@/components/PostCard';
-import { getPosterUrl, optimizeCloudinaryUrl, parseDate } from '@/lib/utils';
-import { supabase } from '@/lib/supabase';
+import AdSenseAd from '@/components/AdSenseAd';
+import { getPosterUrl } from '@/lib/utils';
 
 import { useUpload } from '@/contexts/UploadContext';
 import { useGlobalStore } from '@/store/useGlobalStore';
 import { localDB } from '@/lib/dexie';
-import { formatReelDoc, populateReelsWithProfiles } from '@/lib/reelsHelper';
+import { formatReelDoc, populateReelsWithProfiles } from './Reels';
 import { useContentFilter } from '@/hooks/useContentFilter';
 import { toast } from 'sonner';
 
-const mulberry32 = (seed: number) => {
-  let a = seed >>> 0;
-  return () => {
-    a |= 0;
-    a = (a + 0x6D2B79F5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-};
-
-const shuffleWithRng = <T,>(arr: T[], rand: () => number): T[] => {
-  const copy = [...arr];
-  for (let i = copy.length - 1; i > 0; i--) {
-    const j = Math.floor(rand() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy;
-};
-
-const getPostKind = (p: any): 'image' | 'text' | 'nativeVideo' | 'youtube' => {
-  const url = String(p?.media_url || p?.video_url || '').toLowerCase();
-  if (url.includes('youtube.com') || url.includes('youtu.be')) return 'youtube';
-  if (p?.media_type === 'video' || p?.video_url) return 'nativeVideo';
-  if (p?.media_type === 'image' || p?.image_url || (p?.media_url && p?.media_type !== 'text')) return 'image';
-  return 'text';
-};
+let globalFeedSeed = Math.random();
 
 const Feed: React.FC = () => {
   const { id: sharedPostId } = useParams();
   const { currentUser } = useAuth();
-  const { showAllReels, compactFeed } = useTheme();
+  const { showAllReels } = useTheme();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { addUpload, uploads } = useUpload();
@@ -109,20 +82,22 @@ const Feed: React.FC = () => {
   // Use Global Store for state
   const { feedPosts, fetchHomeFeed, postsLoading, postsError, hasMorePosts, addPostOptimistic } = useGlobalStore();
 
-  const [ribbonReady, setRibbonReady] = useState(false);
-
   useEffect(() => {
-    // Yield initial frame so navigation buttons, Navbar, and Sidebar are 100% interactive immediately
-    const feedTimer = setTimeout(() => {
-      fetchHomeFeed(false, false);
-    }, 20);
-    const ribbonTimer = setTimeout(() => {
-      setRibbonReady(true);
-    }, 220);
-    return () => {
-      clearTimeout(feedTimer);
-      clearTimeout(ribbonTimer);
-    };
+    // Generate fresh session seed and fetch dynamic feed on entry
+    setFeedRandomSeed(Math.random());
+    
+    // Shuffle on new session to ensure dynamic feeling without burning extra reads if TTL is active
+    const isNewSession = !sessionStorage.getItem('session_feed_shuffled');
+    if (isNewSession) {
+      sessionStorage.setItem('session_feed_shuffled', 'true');
+      useGlobalStore.setState(s => ({
+        feedPosts: [...s.feedPosts].sort(() => Math.random() - 0.5)
+      }));
+      // On brand new session, force refresh to get latest data from FB
+      fetchHomeFeed(false, true);
+    } else {
+      fetchHomeFeed(false);
+    }
   }, [fetchHomeFeed]);
 
   const handleLoadMore = () => {
@@ -134,18 +109,12 @@ const Feed: React.FC = () => {
   const handleRefreshFeed = () => {
     setFeedRandomSeed(Math.random());
     fetchHomeFeed(false, true); // Force refresh
-    const mainEl = document.querySelector('main');
-    if (mainEl) {
-      mainEl.scrollTo({ top: 0, behavior: 'smooth' });
-    } else {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // Fetch Reels (deferred slightly so critical interactive shell paints first)
+  // Fetch Reels
   const { data: reels = [] } = useQuery({
     queryKey: ['reels_ribbon', showAllReels],
-    enabled: ribbonReady,
     staleTime: 5 * 60 * 1000, // 5 minutes TTL
     gcTime: 10 * 60 * 1000,
     queryFn: async () => {
@@ -256,33 +225,15 @@ const Feed: React.FC = () => {
     queryKey: ['post', sharedPostId],
     queryFn: async () => {
       if (!sharedPostId) return null;
-      try {
-        const postDoc = await getDoc(doc(db, 'posts', sharedPostId));
-        if (postDoc.exists()) {
-          const data = postDoc.data();
-          let profileData = null;
-          if (data.user_id) {
-            const userDoc = await getDoc(doc(db, 'profiles', data.user_id)).catch(() => null);
-            if (userDoc && userDoc.exists()) profileData = userDoc.data();
-          }
-          return { id: postDoc.id, ...data, profiles: profileData, comments: [], likes: [] };
-        }
-      } catch (err) {
-        console.warn('Firestore shared post lookup fallback:', err);
+      const postDoc = await getDoc(doc(db, 'posts', sharedPostId));
+      if (!postDoc.exists()) return null;
+      const data = postDoc.data();
+      let profileData = null;
+      if (data.user_id) {
+         const userDoc = await getDoc(doc(db, 'profiles', data.user_id));
+         if (userDoc.exists()) profileData = userDoc.data();
       }
-
-      try {
-        const { data: supaPost } = await supabase
-          .from('posts')
-          .select('*, profiles(*)')
-          .eq('id', sharedPostId)
-          .maybeSingle();
-        if (supaPost) {
-          return { ...supaPost, comments: [], likes: [] };
-        }
-      } catch (_) {}
-
-      return null;
+      return { id: postDoc.id, ...data, profiles: profileData, comments: [], likes: [] };
     },
     enabled: !!sharedPostId,
   });
@@ -291,47 +242,60 @@ const Feed: React.FC = () => {
 
   const posts = useMemo(() => {
     let flatPosts = [...feedPosts];
-
+    
     if (sharedPost) {
       flatPosts = flatPosts.filter(p => p.id !== sharedPost.id);
     }
 
     if (flatPosts.length > 0) {
-      const rand = mulberry32(Math.floor(feedRandomSeed * 1e9) || 1);
+      // Partition by content type
+      const textPosts: any[] = [];
+      const imagePosts: any[] = [];
+      const videoPosts: any[] = [];
+      
+      flatPosts.forEach(p => {
+        const isVid = p.media_type === 'video' || (p.media_url && (p.media_url.includes('.mp4') || p.media_url.includes('youtube') || p.media_url.includes('youtu.be') || p.media_url.includes('facebook') || p.media_url.includes('/embed/')));
+        if (isVid) {
+          videoPosts.push(p);
+        } else if (p.media_type === 'image' || p.media_url) {
+          imagePosts.push(p);
+        } else {
+          textPosts.push(p);
+        }
+      });
 
-      // Bucket posts by content type (photos, text, uploaded videos, YouTube videos)
-      // and shuffle every bucket randomly so YouTube posts never monopolize the top of the feed.
-      const buckets: Record<'image' | 'text' | 'nativeVideo' | 'youtube', any[]> = {
-        image: [],
-        text: [],
-        nativeVideo: [],
-        youtube: []
+      // Seeded shuffle helper
+      const shuffleBucket = (arr: any[], offset: number) => {
+        const copy = [...arr];
+        for (let i = copy.length - 1; i > 0; i--) {
+          const pseudoRand = Math.abs(Math.sin(feedRandomSeed * 9999 + offset + i * 37) * 10000);
+          const j = Math.floor((pseudoRand - Math.floor(pseudoRand)) * (i + 1));
+          [copy[i], copy[j]] = [copy[j], copy[i]];
+        }
+        return copy;
       };
 
-      flatPosts.forEach((p) => {
-        buckets[getPostKind(p)].push(p);
-      });
+      const sText = shuffleBucket(textPosts, 11);
+      const sImages = shuffleBucket(imagePosts, 22);
+      const sVideos = shuffleBucket(videoPosts, 33);
 
-      (['image', 'text', 'nativeVideo', 'youtube'] as const).forEach((k) => {
-        buckets[k] = shuffleWithRng(buckets[k], rand);
-      });
-
-      const activeKeys = (['image', 'text', 'nativeVideo', 'youtube'] as const).filter(k => buckets[k].length > 0);
+      // Interleave buckets to ensure a completely blended, mixed feed
       const mixed: any[] = [];
-
-      // Weighted round-robin random draw across remaining buckets
-      while (activeKeys.some(k => buckets[k].length > 0)) {
-        const available = activeKeys.filter(k => buckets[k].length > 0);
-        const turnOrder = shuffleWithRng(available, rand);
-        for (const k of turnOrder) {
-          const item = buckets[k].pop();
-          if (item) mixed.push(item);
-        }
+      const buckets = [sImages, sText, sVideos].filter(b => b.length > 0);
+      
+      let step = 0;
+      while (buckets.some(b => b.length > 0)) {
+        const activeBuckets = buckets.filter(b => b.length > 0);
+        if (activeBuckets.length === 0) break;
+        const bucket = activeBuckets[step % activeBuckets.length];
+        const item = bucket.shift();
+        if (item) mixed.push(item);
+        step++;
       }
 
       flatPosts = mixed;
     }
-
+    
     if (sharedPost) {
       flatPosts.unshift(sharedPost);
     }
@@ -361,10 +325,10 @@ const Feed: React.FC = () => {
   }, []);
 
   const incrementViewCount = async (postId: string) => {
-    if (!currentUser?.id) return;
     try {
       const postRef = doc(db, 'posts', postId);
       updateDoc(postRef, { views: increment(1) }).catch(() => {});
+      localDB.posts.update(postId, { views: ((posts.find(p => p.id === postId)?.views || 0) + 1) } as any).catch(() => {});
     } catch (err) {
       // Silently catch in case of quota or network issue
     }
@@ -385,66 +349,35 @@ const Feed: React.FC = () => {
       let matchType = true;
       if (contentTypeFilter !== 'All') {
          const type = contentTypeFilter === 'Video' ? 'video' : contentTypeFilter.toLowerCase();
-         const kind = getPostKind(p);
-         const derivedType = (kind === 'youtube' || kind === 'nativeVideo') ? 'video' : kind;
-         matchType = (p.media_type || derivedType) === type || derivedType === type;
+         matchType = (p.media_type || 'text') === type;
       }
 
       return matchSearch && matchCat && matchType;
     });
   }, [posts, searchQuery, selectedCategory, contentTypeFilter]);
 
-  const [visibleCount, setVisibleCount] = useState(5);
-  const progressiveSentinelRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    setVisibleCount(5);
-    const expandTimer = setTimeout(() => {
-      setVisibleCount((prev) => (prev < 10 ? 10 : prev));
-    }, 350);
-    return () => clearTimeout(expandTimer);
-  }, [searchQuery, selectedCategory, contentTypeFilter, feedRandomSeed]);
-
-  const visiblePosts = useMemo(() => {
-    return filteredPosts.slice(0, visibleCount);
-  }, [filteredPosts, visibleCount]);
-
-  useEffect(() => {
-    if (visibleCount >= filteredPosts.length) return;
-    const el = progressiveSentinelRef.current;
-    if (!el) return;
-
-    const progObserver = new IntersectionObserver(
-      (entries) => {
-        if (entries[0]?.isIntersecting) {
-          setVisibleCount((prev) => Math.min(prev + 10, filteredPosts.length));
-        }
-      },
-      { rootMargin: '400px 0px' }
-    );
-
-    progObserver.observe(el);
-    return () => progObserver.disconnect();
-  }, [visibleCount, filteredPosts.length]);
-
   const loadMoreRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    // If hasMorePosts is false because we don't paginate the randomized pool, 
+    // we don't need to observe for load more unless we want to trigger a refresh.
+    // For now we just skip the observer if no more posts are available.
     if (!hasMorePosts) return;
 
     const observer = new IntersectionObserver((entries) => {
       if (entries[0].isIntersecting && hasMorePosts && !postsLoading) {
         handleLoadMore();
       }
-    }, { rootMargin: '400px 0px', threshold: 0.05 });
+    }, { threshold: 0.1 });
 
-    const el = loadMoreRef.current;
-    if (el) {
-      observer.observe(el);
+    if (loadMoreRef.current) {
+      observer.observe(loadMoreRef.current);
     }
 
     return () => {
-      observer.disconnect();
+      if (loadMoreRef.current) {
+        observer.unobserve(loadMoreRef.current);
+      }
     };
   }, [hasMorePosts, postsLoading]);
 
@@ -658,25 +591,18 @@ const Feed: React.FC = () => {
       </div>
 
       {!currentUser && (
-        <div className="bg-gradient-to-r from-blue-600 to-indigo-600 rounded-2xl p-4 text-white shadow-lg mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 animate-in fade-in duration-300">
+        <div className="bg-gradient-to-r from-blue-600 to-indigo-600 rounded-2xl p-4 text-white shadow-lg mb-4 flex items-center justify-between gap-4 animate-in fade-in duration-300">
           <div>
             <p className="font-extrabold text-base sm:text-lg">Welcome to Next!</p>
             <p className="text-xs sm:text-sm text-blue-100 mt-0.5">Explore posts, watch reels, or join to connect and share.</p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <Link
-              to="/login"
-              className="bg-white text-[#1877F2] font-black text-xs sm:text-sm px-4 py-2 rounded-xl shadow-md hover:bg-blue-50 transition-all active:scale-95 text-center"
-            >
-              Log In
-            </Link>
-            <Link
-              to="/register"
-              className="bg-white/15 hover:bg-white/25 text-white border border-white/30 font-black text-xs sm:text-sm px-4 py-2 rounded-xl transition-all active:scale-95 text-center"
-            >
-              Sign Up
-            </Link>
-          </div>
+          <button
+            type="button"
+            onClick={() => navigate('/login')}
+            className="shrink-0 bg-white text-[#1877F2] font-black text-xs sm:text-sm px-4 py-2 rounded-xl shadow-md hover:bg-blue-50 transition-all active:scale-95"
+          >
+            Log In / Sign Up
+          </button>
         </div>
       )}
 
@@ -840,10 +766,7 @@ const Feed: React.FC = () => {
             {reels.slice(0, 10).map(reel => {
               const ytId = reel.source_type === 'youtube' ? reel.youtube_id : (reel.media_url?.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=))([\w-]{11})/) || [])[1];
               const isYoutube = !!ytId;
-              const posterImage = optimizeCloudinaryUrl(
-                reel.thumbnail_url || (ytId ? `https://img.youtube.com/vi/${ytId}/hqdefault.jpg` : getPosterUrl(reel.media_url)),
-                { width: 320, type: 'image' }
-              );
+              const posterImage = reel.thumbnail_url || (ytId ? `https://img.youtube.com/vi/${ytId}/hqdefault.jpg` : getPosterUrl(reel.media_url));
 
               return (
                 <Link to={`/reels/${reel.id}`} key={reel.id} className="group relative flex-shrink-0 w-32 h-56 rounded-xl overflow-hidden bg-zinc-900 border border-gray-200 dark:border-gray-800 shadow-sm hover:scale-[1.02] transition-transform">
@@ -851,14 +774,13 @@ const Feed: React.FC = () => {
                     <img 
                       src={posterImage} 
                       alt={reel.content || 'Reel'} 
-                      loading="lazy"
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" 
                       referrerPolicy="no-referrer"
                     />
                   ) : reel.media_url ? (
                     <video 
                       src={!reel.media_url.includes('facebook') ? `${reel.media_url}#t=0.1` : reel.media_url} 
-                      preload="none" 
+                      preload="metadata" 
                       muted 
                       playsInline 
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 pointer-events-none" 
@@ -896,7 +818,7 @@ const Feed: React.FC = () => {
       )}
 
       {/* Combined Feed items */}
-      {postsError && posts.length === 0 ? (
+      {postsError ? (
         <div className="flex flex-col items-center justify-center p-20 gap-4">
           <p className="font-bold text-red-500">Error loading posts: {postsError.message}</p>
           <button type="button" onClick={handleRefreshFeed} className="bg-[#1877F2] text-white px-4 py-2 rounded-lg font-bold">Retry</button>
@@ -904,20 +826,20 @@ const Feed: React.FC = () => {
       ) : postsLoading && posts.length === 0 ? (
         <div className="flex flex-col gap-4">
            {[...Array(3)].map((_, i) => (
-             <div key={i} className="bg-white dark:bg-black rounded-xl shadow-sm border border-gray-200 dark:border-gray-800 p-4">
+             <div key={i} className="bg-white dark:bg-black rounded-xl shadow-sm border border-gray-200 dark:border-gray-800 p-4 animate-pulse">
                <div className="flex items-center gap-3 mb-4">
-                 <div className="w-10 h-10 rounded-full shimmer-box shrink-0"></div>
+                 <div className="w-10 h-10 bg-gray-200 dark:bg-gray-800 rounded-full"></div>
                  <div className="flex-1">
-                   <div className="h-4 rounded w-1/3 mb-2 shimmer-box"></div>
-                   <div className="h-3 rounded w-1/4 shimmer-box"></div>
+                   <div className="h-4 bg-gray-200 dark:bg-gray-800 rounded w-1/3 mb-2"></div>
+                   <div className="h-3 bg-gray-200 dark:bg-gray-800 rounded w-1/4"></div>
                  </div>
                </div>
                <div className="space-y-2 mb-4">
-                 <div className="h-4 rounded w-full shimmer-box"></div>
-                 <div className="h-4 rounded w-5/6 shimmer-box"></div>
-                 <div className="h-4 rounded w-4/6 shimmer-box"></div>
+                 <div className="h-4 bg-gray-200 dark:bg-gray-800 rounded w-full"></div>
+                 <div className="h-4 bg-gray-200 dark:bg-gray-800 rounded w-5/6"></div>
+                 <div className="h-4 bg-gray-200 dark:bg-gray-800 rounded w-4/6"></div>
                </div>
-               <div className="w-full h-52 rounded-lg shimmer-box"></div>
+               <div className="w-full h-48 bg-gray-200 dark:bg-gray-800 rounded-lg"></div>
              </div>
            ))}
         </div>
@@ -942,37 +864,31 @@ const Feed: React.FC = () => {
             </div>
           ))}
 
-          <div className={`flex flex-col ${compactFeed ? 'gap-2' : 'gap-4'}`}>
-            {visiblePosts.map((post) => (
-              <div key={post.id} className={`flex flex-col ${compactFeed ? 'gap-2' : 'gap-4'}`}>
+          <AnimatePresence mode="popLayout">
+            {filteredPosts.map((post, index) => (
+              <motion.div 
+                key={post.id}
+                initial={{ opacity: 0, y: 30, scale: 0.95 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.9, transition: { duration: 0.2 } }}
+                transition={{ duration: 0.4, type: "spring", bounce: 0.3 }}
+              >
                 <PostCard 
                   post={post} 
                   onObserve={handleObserve}
                 />
-              </div>
+                {(index + 1) % 5 === 0 && (
+                  <AdSenseAd 
+                    key={`ad-${index}`}
+                    slotType={Math.floor((index + 1) / 5) % 2 === 1 ? 'infeed' : 'display'} 
+                  />
+                )}
+              </motion.div>
             ))}
-            {visibleCount < filteredPosts.length && (
-              <div ref={progressiveSentinelRef} className="h-8 w-full flex items-center justify-center text-xs font-bold text-gray-400">
-                Loading more posts...
-              </div>
-            )}
-          </div>
+          </AnimatePresence>
           {hasMorePosts && (
-            <div ref={loadMoreRef} className="py-4">
-              {postsLoading ? (
-                <div className="bg-white dark:bg-black rounded-xl shadow-sm border border-gray-200 dark:border-gray-800 p-4">
-                  <div className="flex items-center gap-3 mb-3">
-                    <div className="w-10 h-10 rounded-full shimmer-box shrink-0"></div>
-                    <div className="flex-1">
-                      <div className="h-3.5 rounded w-1/3 mb-2 shimmer-box"></div>
-                      <div className="h-3 rounded w-1/5 shimmer-box"></div>
-                    </div>
-                  </div>
-                  <div className="w-full h-36 rounded-lg shimmer-box"></div>
-                </div>
-              ) : (
-                <p className="text-center font-bold text-gray-500 text-xs">Scroll for more posts</p>
-              )}
+            <div ref={loadMoreRef} className="py-4 text-center font-bold text-gray-500">
+              {postsLoading ? 'Loading more...' : 'Loading...'}
             </div>
           )}
           {!hasMorePosts && posts.length > 0 && (
@@ -982,13 +898,6 @@ const Feed: React.FC = () => {
             <div className="text-center py-10">
               <p className="text-gray-500 dark:text-gray-400 font-bold">No posts found.</p>
               <p className="text-sm text-gray-400 mt-2">Be the first to create a post!</p>
-              <button
-                type="button"
-                onClick={handleRefreshFeed}
-                className="mt-4 px-5 py-2 rounded-full bg-[#1877F2] text-white text-xs font-bold hover:opacity-90 transition-opacity"
-              >
-                Refresh Feed
-              </button>
             </div>
           )}
           {!postsLoading && posts.length > 0 && filteredPosts.length === 0 && (
@@ -1012,32 +921,28 @@ const Feed: React.FC = () => {
 
       {/* Camera & Editor Modals */}
       {showCamera && (
-        <Suspense fallback={null}>
-          <CameraCapture 
-            onCapture={(url, type) => {
-              setSelectedFile(url);
-              setPreviewUrl(url);
-              setFileType(type);
-              setShowCamera(false);
-            }}
-            onCancel={() => setShowCamera(false)}
-          />
-        </Suspense>
+        <CameraCapture 
+          onCapture={(url, type) => {
+            setSelectedFile(url);
+            setPreviewUrl(url);
+            setFileType(type);
+            setShowCamera(false);
+          }}
+          onCancel={() => setShowCamera(false)}
+        />
       )}
 
       {showEditor && selectedFile && previewUrl && (
-        <Suspense fallback={null}>
-          <MediaEditor 
-            mediaUrl={previewUrl}
-            mediaType={fileType as 'image' | 'video'}
-            onSave={(processed) => {
-              setSelectedFile(processed);
-              setPreviewUrl(processed);
-              setShowEditor(false);
-            }}
-            onCancel={() => setShowEditor(false)}
-          />
-        </Suspense>
+        <MediaEditor 
+          mediaUrl={previewUrl}
+          mediaType={fileType as 'image' | 'video'}
+          onSave={(processed) => {
+            setSelectedFile(processed);
+            setPreviewUrl(processed);
+            setShowEditor(false);
+          }}
+          onCancel={() => setShowEditor(false)}
+        />
       )}
     </div>
   );

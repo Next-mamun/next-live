@@ -1,215 +1,118 @@
 
-import React, { useState, useEffect, Suspense, lazy, useRef } from 'react';
+import React, { useState, useEffect, createContext, useContext, Suspense, lazy, useRef } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import Navbar from '@/components/Navbar';
 import Sidebar from '@/components/Sidebar';
 import BottomNav from '@/components/BottomNav';
-import {
-  AnyNextoEmoteId,
-  DEFAULT_ROBOT_BRIGHTNESS,
-  DEFAULT_ROBOT_EMOTE,
-  DEFAULT_ROBOT_MODE,
-  isValidNextoEmote,
-  MAX_ROBOT_BRIGHTNESS,
-  MIN_ROBOT_BRIGHTNESS,
-  NextoRobotMode,
-  preloadNextoGlbBuffer,
-} from '@/lib/nextoConfig';
+import NextoRobot from '@/components/NextoRobot';
 import OTAUpdateBanner from '@/components/OTAUpdateBanner';
 import { UserProfile as User } from '@/types';
 import { auth, db } from '@/lib/firebase';
+import { generateBio } from '@/services/geminiService';
 import { onAuthStateChanged, signOut, getRedirectResult } from 'firebase/auth';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, onSnapshot, collection, query, where } from 'firebase/firestore';
 import { localDB, getBase64Image } from '@/lib/dexie';
-import { syncProfileToSupabase, ensureUniqueUsername, backfillPublicProfilesOnce, fetchProfileSmart, cacheUserInDexie } from '@/lib/profileSync';
 import { useWakeLock } from '@/hooks/useWakeLock';
-import { requestNotificationPermission, flushPendingFCMToken, playNotificationSound, showInAppNotificationToast, listenForegroundMessages, isMessageAlertsEnabled, isMentionAlertsEnabled } from '@/services/notificationService';
+import { requestNotificationPermission } from '@/services/notificationService';
 import { toast } from 'sonner';
 import { useQueryClient } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
-import { normalizeAppRoute, isChatMuted } from '@/lib/utils';
-import {
-  safeLocalClear,
-  safeLocalGet,
-  safeLocalRemove,
-  safeLocalSet,
-  safeSessionClear,
-  safeSessionGet,
-  safeSessionSet,
-} from '@/lib/safeStorage';
-import {
-  AUTO_LOGIN_REINSTALL_KEY,
-  consumePendingReinstallLogout,
-  enforceFreshLoginAfterReinstall,
-  isAutoLoginOnReinstallEnabled,
-  isStandaloneMode,
-  markPwaInstalled,
-  setAutoLoginOnReinstallEnabled,
-} from '@/lib/pwaInstallAuth';
+import ErrorBoundary from '@/components/ErrorBoundary';
 
-const safeGetStoredUser = (): User | null => {
-  try {
-    const saved = safeLocalGet('next_media_user');
-    if (!saved || saved === 'undefined' || saved === 'null') return null;
-    const parsed = JSON.parse(saved);
-    if (!parsed || typeof parsed !== 'object' || !parsed.id) return null;
-    if ('password' in parsed) {
-      const { password: _removed, ...clean } = parsed;
-      safeLocalSet('next_media_user', JSON.stringify(clean));
-      return clean as User;
+// Robust dynamic import and chunk loading failure handler (Prevents White Screen of Death on updates)
+const handleDynamicImportError = async (err: any) => {
+  const msg = String(err?.message || err?.reason?.message || err || '');
+  const isChunkErr =
+    msg.includes('Failed to fetch dynamically imported module') ||
+    msg.includes('error loading dynamically imported module') ||
+    msg.includes('Loading chunk') ||
+    msg.includes('Importing a module script failed');
+
+  if (isChunkErr) {
+    console.warn("⚠️ [Next Deploy Recovery] Chunk hash mismatch detected. Refreshing cache...", msg);
+    const key = 'chunk_reload_lock_' + window.location.pathname;
+    const lastReload = Number(sessionStorage.getItem(key) || '0');
+    if (Date.now() - lastReload > 8000) {
+      sessionStorage.setItem(key, String(Date.now()));
+      if ('caches' in window) {
+        try {
+          const names = await caches.keys();
+          await Promise.all(names.map(n => caches.delete(n)));
+        } catch (_) {}
+      }
+      window.location.reload();
     }
-    return parsed as User;
-  } catch (_) {
-    safeLocalRemove('next_media_user');
-    return null;
   }
 };
 
-const withTimeout = <T,>(promise: Promise<T>, ms: number, fallback: T): Promise<T> => {
-  return Promise.race([
-    promise,
-    new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms)),
-  ]);
-};
+window.addEventListener('error', (e) => handleDynamicImportError(e.error || e.message));
+window.addEventListener('unhandledrejection', (e) => handleDynamicImportError(e.reason));
 
-const extractChatUserIdFromTarget = (route: string): string | null => {
-  try {
-    const parsed = new URL(route, 'https://next-nexto.vercel.app');
-    if (parsed.pathname.startsWith('/messages')) {
-      const qUser = parsed.searchParams.get('user') || parsed.searchParams.get('userId') || parsed.searchParams.get('chatId');
-      if (qUser) return qUser;
-      const parts = parsed.pathname.split('/').filter(Boolean);
-      if (parts.length >= 2 && parts[0] === 'messages') return parts[1];
-    }
-  } catch (_) {}
-  return null;
-};
-
-const AuthRouteRedirect: React.FC = () => {
-  const location = useLocation();
-  const params = new URLSearchParams(location.search);
-  const rawReturn = params.get('returnUrl');
-  const target = rawReturn ? normalizeAppRoute(rawReturn) : '/';
-  const safeTarget = (target.startsWith('/login') || target.startsWith('/register')) ? '/' : target;
-  return <Navigate to={safeTarget} replace />;
-};
-
-// Note: Chunk loading recovery is handled safely in src/index.tsx with external script & protected-route guards.
-
-// Keep Home Feed & shell components eager for 0ms first paint; lazy-load all secondary routes & 3D robot
+// Primary pages imported directly for instant loading
 import Feed from '@/pages/Feed';
+import Messages from '@/pages/Messages';
+import Friends from '@/pages/Friends';
+import Profile from '@/pages/Profile';
+import Notifications from '@/pages/Notifications';
+import Reels from '@/pages/Reels';
+import CreatePost from '@/pages/CreatePost';
+import Lab from '@/pages/Lab';
+import Cinema from '@/pages/Cinema';
+import Meet from '@/pages/Meet';
 import DeepLinkRouterGuard from '@/components/DeepLinkRouterGuard';
 import { AuthBottomSheet } from '@/components/AuthBottomSheet';
 import { GuestLockedView } from '@/components/GuestLockedView';
 
-// Safe lazy loader for routes & heavy modules
+// Safe lazy loader that gracefully retries after clearing stale chunk caches
 const safeLazy = (importFn: () => Promise<any>) =>
   lazy(async () => {
     try {
       return await importFn();
     } catch (err: any) {
-      console.warn('⚠️ [SafeLazy] Chunk loading failed, attempting recovery...', err);
-      try {
-        if ('caches' in window && window.caches) {
-          const names = await window.caches.keys();
-          await Promise.all(names.map(n => window.caches.delete(n)));
-        }
-      } catch (_) {}
+      console.warn('⚠️ [SafeLazy] Chunk loading failed, auto-cleaning cache and reloading...', err);
+      if ('caches' in window) {
+        try {
+          const names = await caches.keys();
+          await Promise.all(names.map(n => caches.delete(n)));
+        } catch (_) {}
+      }
       const reloadKey = 'safe_lazy_reload_' + window.location.pathname;
-      const lastReload = Number(safeSessionGet(reloadKey) || '0');
-      const alreadyBusted = window.location.search.includes('_bust=');
-      if (navigator.onLine && !alreadyBusted && Date.now() - lastReload > 15000) {
-        safeSessionSet(reloadKey, String(Date.now()));
+      if (!sessionStorage.getItem(reloadKey)) {
+        sessionStorage.setItem(reloadKey, 'true');
         window.location.reload();
-        return new Promise(() => {});
+        return new Promise(() => {}); // Hold execution until reload
       }
       throw err;
     }
   });
 
+// Secondary pages with safe lazy loading
 const Login = safeLazy(() => import('@/pages/Login'));
 const Register = safeLazy(() => import('@/pages/Register'));
-
-const NextoRobot = safeLazy(() => import('@/components/NextoRobot'));
-const Messages = safeLazy(() => import('@/pages/Messages'));
-const Friends = safeLazy(() => import('@/pages/Friends'));
-const Profile = safeLazy(() => import('@/pages/Profile'));
-const Notifications = safeLazy(() => import('@/pages/Notifications'));
-const CreatePost = safeLazy(() => import('@/pages/CreatePost'));
-const Lab = safeLazy(() => import('@/pages/Lab'));
-const Cinema = safeLazy(() => import('@/pages/Cinema'));
 const Settings = safeLazy(() => import('@/pages/Settings'));
-const Reels = safeLazy(() => import('@/pages/Reels'));
-const Meet = safeLazy(() => import('@/pages/Meet'));
 const ChildSafety = safeLazy(() => import('@/pages/ChildSafety'));
 const Features = safeLazy(() => import('@/pages/Features'));
 
-// Preload helper for lazy routes on hover/pointer-down
-export const preloadAppRoute = (route: string) => {
-  const clean = route.replace(/^\//, '').split('/')[0];
-  switch (clean) {
-    case 'messages': import('@/pages/Messages'); break;
-    case 'friends': import('@/pages/Friends'); break;
-    case 'profile': import('@/pages/Profile'); break;
-    case 'notifications': import('@/pages/Notifications'); break;
-    case 'create-post': import('@/pages/CreatePost'); break;
-    case 'lab': import('@/pages/Lab'); break;
-    case 'cinema': import('@/pages/Cinema'); break;
-    case 'settings': import('@/pages/Settings'); break;
-    case 'reels': import('@/pages/Reels'); break;
-    case 'meet': import('@/pages/Meet'); break;
-    case 'features':
-    case 'about':
-      import('@/pages/Features');
-      break;
-    case 'child-safety': import('@/pages/ChildSafety'); break;
-  }
-};
-if (typeof window !== 'undefined') {
-  (window as any).__preloadAppRoute = preloadAppRoute;
-}
-
 import { useGlobalStore } from '@/store/useGlobalStore';
 import { AuthContext, AuthContextType, ThemeContext, ThemeContextType, useAuth, useTheme } from '@/contexts/AuthContext';
+import { playNotificationSound, showInAppNotificationToast, listenForegroundMessages } from '@/services/notificationService';
+import { useNetworkReconciliation } from '@/hooks/useNetworkReconciliation';
 
 const AppLayout: React.FC = () => {
   const { currentUser } = useAuth();
+  useNetworkReconciliation(currentUser?.id);
   const location = useLocation();
   const navigate = useNavigate();
   const isAuthPage = location.pathname === '/login' || location.pathname === '/register';
   const isMessages = location.pathname.startsWith('/messages');
-  const isCinema = location.pathname.startsWith('/cinema');
-  const isMeet = location.pathname.startsWith('/meet');
-  const isLockedViewportPage = isMessages || isCinema || isMeet;
   const isChatOpen = useGlobalStore(state => state.isChatOpen);
   const setIsChatOpen = useGlobalStore(state => state.setIsChatOpen);
 
+  // Global navigator for push notification clicks
   useEffect(() => {
-    (window as any).__NEXT_APP_MOUNTED = true;
-    if (isAuthPage) {
-      useGlobalStore.getState().closeAuthModal();
-    }
-  }, [isAuthPage]);
-
-  // Global navigator for push notification clicks & Android native bridge
-  useEffect(() => {
-    const navigateToAppUrl = (rawUrl: string) => {
-      const target = normalizeAppRoute(rawUrl);
-      const chatUid = extractChatUserIdFromTarget(target);
-      const hasLiveProposal = target.includes('liveProposal=1');
-      if (chatUid && hasLiveProposal) {
-        useGlobalStore.getState().setPendingLiveProposal({
-          senderId: chatUid,
-          senderName: 'Friend',
-          timestamp: Date.now()
-        });
-      }
-      navigate(target);
-      if (chatUid) {
-        window.dispatchEvent(new CustomEvent('open_chat_direct', { detail: { userId: chatUid, liveProposal: hasLiveProposal } }));
-      }
+    (window as any).__appNavigate = (url: string) => {
+      navigate(url);
     };
-    (window as any).__appNavigate = navigateToAppUrl;
     return () => {
       delete (window as any).__appNavigate;
     };
@@ -217,31 +120,16 @@ const AppLayout: React.FC = () => {
 
   // Handle messages from service worker (e.g. notificationclick navigation)
   useEffect(() => {
-    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && navigator.serviceWorker) {
+    if ('serviceWorker' in navigator) {
       const handleSwMsg = (event: MessageEvent) => {
         if (event.data?.type === 'NAVIGATE' && event.data?.url) {
-          const target = normalizeAppRoute(event.data.url);
-          const chatUid = extractChatUserIdFromTarget(target);
-          const hasLiveProposal = target.includes('liveProposal=1');
-          if (chatUid && hasLiveProposal) {
-            useGlobalStore.getState().setPendingLiveProposal({
-              senderId: chatUid,
-              senderName: 'Friend',
-              timestamp: Date.now()
-            });
-          }
-          navigate(target);
-          if (chatUid) {
-            window.dispatchEvent(new CustomEvent('open_chat_direct', { detail: { userId: chatUid, liveProposal: hasLiveProposal } }));
-          }
+          navigate(event.data.url);
         }
       };
-      try {
-        navigator.serviceWorker.addEventListener('message', handleSwMsg);
-        return () => {
-          try { navigator.serviceWorker.removeEventListener('message', handleSwMsg); } catch (_) {}
-        };
-      } catch (_) {}
+      navigator.serviceWorker.addEventListener('message', handleSwMsg);
+      return () => {
+        navigator.serviceWorker.removeEventListener('message', handleSwMsg);
+      };
     }
   }, [navigate]);
 
@@ -249,61 +137,28 @@ const AppLayout: React.FC = () => {
   useEffect(() => {
     let unsubForeground: any;
     listenForegroundMessages((payload) => {
-      const senderId = payload.data?.sender_id;
-      const msgType = payload.data?.type;
-      if (msgType === 'message' && (!isMessageAlertsEnabled() || (senderId && isChatMuted(senderId)))) return;
-      if (msgType === 'mention' && !isMentionAlertsEnabled()) return;
-
-      const isLiveProposal = msgType === 'live_proposal' || payload.data?.action === 'LIVE_PROPOSAL_REQUEST';
-      if (isLiveProposal && senderId) {
-        useGlobalStore.getState().setPendingLiveProposal({
-          senderId,
-          senderName: payload.data?.sender_name || 'Friend',
-          senderAvatar: payload.data?.sender_avatar,
-          timestamp: Date.now()
-        });
-        window.dispatchEvent(new CustomEvent('P2P_SIGNAL', {
-          detail: {
-            peerId: senderId,
-            data: {
-              type: 'LIVE_PROPOSAL_REQUEST',
-              sender_id: senderId,
-              sender_name: payload.data?.sender_name,
-              sender_avatar: payload.data?.sender_avatar
-            }
-          }
-        }));
+      if (localStorage.getItem('next_media_notif_messages') === 'false' && payload.data?.type === 'message') {
+        return;
       }
-
-      const defaultMsgUrl = senderId
-        ? (isLiveProposal ? `/messages?user=${senderId}&liveProposal=1` : `/messages?user=${senderId}`)
-        : '/';
-      const targetUrl = normalizeAppRoute(
-        payload.data?.url || (msgType === 'message' || isLiveProposal ? defaultMsgUrl : '/')
-      );
+      const senderId = payload.data?.sender_id;
+      const targetUrl = payload.data?.url || (payload.data?.type === 'message' && senderId ? `/messages?user=${senderId}` : '/');
       const title = payload.notification?.title || payload.data?.title || 'New Notification';
       const body = payload.notification?.body || payload.data?.body || 'You have a new message';
 
       const { isChatOpen, activeChatId } = useGlobalStore.getState();
-      if ((msgType === 'message' || isLiveProposal) && isChatOpen && activeChatId === senderId) {
+      if (payload.data?.type === 'message' && isChatOpen && activeChatId === senderId) {
         playNotificationSound();
         return;
       }
 
-      const dedupeKey = isLiveProposal && senderId
-        ? `live_prop_${senderId}`
-        : payload.data?.notif_id
-        ? `msg_${payload.data.notif_id}`
-        : (senderId ? `msg_fc_${senderId}_${body}` : undefined);
-
+      playNotificationSound();
       showInAppNotificationToast({
         title,
         body,
         avatar: payload.data?.sender_avatar,
         url: targetUrl,
-        type: msgType,
-        senderId,
-        dedupeKey
+        type: payload.data?.type,
+        senderId
       });
     }).then(unsub => {
       unsubForeground = unsub;
@@ -319,110 +174,47 @@ const AppLayout: React.FC = () => {
   // Instant In-App Realtime Notification Listener (Sub-100ms delivery)
   useEffect(() => {
     if (!currentUser?.id) return;
-    let channel: any;
+    let isMounted = true;
+    let channel: any = null;
+
     import('@/lib/supabase').then(({ supabase }) => {
+      if (!isMounted) return;
       channel = supabase.channel(`user_notifications_${currentUser.id}`)
         .on('broadcast', { event: 'IN_APP_NOTIFICATION' }, (event) => {
           const payload = event.payload;
           if (!payload) return;
+          if (localStorage.getItem('next_media_notif_messages') === 'false' && payload.data?.type === 'message') {
+            return;
+          }
           const { isChatOpen, activeChatId } = useGlobalStore.getState();
           const senderId = payload.data?.sender_id;
-          const msgType = payload.data?.type;
-          if (msgType === 'message' && (!isMessageAlertsEnabled() || (senderId && isChatMuted(senderId)))) return;
-          if (msgType === 'mention' && !isMentionAlertsEnabled()) return;
-
-          const isLiveProposal = msgType === 'live_proposal' || payload.data?.action === 'LIVE_PROPOSAL_REQUEST';
-          if (isLiveProposal && senderId) {
-            useGlobalStore.getState().setPendingLiveProposal({
-              senderId,
-              senderName: payload.data?.sender_name || 'Friend',
-              senderAvatar: payload.data?.sender_avatar,
-              timestamp: Date.now()
-            });
-            window.dispatchEvent(new CustomEvent('P2P_SIGNAL', {
-              detail: {
-                peerId: senderId,
-                data: {
-                  type: 'LIVE_PROPOSAL_REQUEST',
-                  sender_id: senderId,
-                  sender_name: payload.data?.sender_name,
-                  sender_avatar: payload.data?.sender_avatar
-                }
-              }
-            }));
-          }
-
-          if ((msgType === 'message' || isLiveProposal) && isChatOpen && activeChatId === senderId) {
+          if (payload.data?.type === 'message' && isChatOpen && activeChatId === senderId) {
             playNotificationSound();
             return;
           }
-          const defaultUrl = senderId
-            ? (isLiveProposal ? `/messages?user=${senderId}&liveProposal=1` : `/messages?user=${senderId}`)
-            : '/';
-          const targetUrl = normalizeAppRoute(payload.data?.url || defaultUrl);
-          const dedupeKey = isLiveProposal && senderId
-            ? `live_prop_${senderId}`
-            : payload.data?.notif_id
-            ? `msg_${payload.data.notif_id}`
-            : (senderId ? `msg_bc_${senderId}_${payload.body || ''}` : undefined);
-
+          const targetUrl = payload.data?.url || (senderId ? `/messages?user=${senderId}` : '/');
           showInAppNotificationToast({
             title: payload.title || 'New Notification',
             body: payload.body || 'You received a notification',
             avatar: payload.data?.sender_avatar,
             url: targetUrl,
-            type: msgType,
-            senderId,
-            dedupeKey
+            type: payload.data?.type,
+            senderId
           });
         })
-        .on('broadcast', { event: 'LIVE_PROPOSAL_SIGNAL' }, (event) => {
-          const payload = event.payload;
-          if (!payload || !payload.sender_id) return;
-
-          if (payload.type === 'LIVE_PROPOSAL_REQUEST') {
-            useGlobalStore.getState().setPendingLiveProposal({
-              senderId: payload.sender_id,
-              senderName: payload.sender_name || 'Friend',
-              senderAvatar: payload.sender_avatar,
-              timestamp: Date.now()
-            });
-          } else if (
-            payload.type === 'LIVE_PROPOSAL_CANCEL' ||
-            payload.type === 'LIVE_PROPOSAL_REJECTED' ||
-            payload.type === 'LIVE_PROPOSAL_ACCEPTED' ||
-            payload.type === 'LIVE_STOP'
-          ) {
-            useGlobalStore.getState().clearPendingLiveProposal(payload.sender_id);
-          }
-
-          // Dispatch locally so Messages.tsx immediately catches the proposal / cancel / accept / reject
-          window.dispatchEvent(new CustomEvent('P2P_SIGNAL', {
-            detail: { peerId: payload.sender_id, data: payload }
-          }));
-
-          if (payload.type === 'LIVE_PROPOSAL_REQUEST') {
-            const { isChatOpen, activeChatId } = useGlobalStore.getState();
-            if (!isChatOpen || activeChatId !== payload.sender_id) {
-              showInAppNotificationToast({
-                title: '⚡ Live Typing Request',
-                body: `${payload.sender_name || 'A friend'} wants to start Live Typing! Tap to accept.`,
-                avatar: payload.sender_avatar,
-                url: `/messages?user=${payload.sender_id}&liveProposal=1`,
-                type: 'live_proposal',
-                senderId: payload.sender_id,
-                dedupeKey: `live_prop_${payload.sender_id}`
-              });
-            }
-          }
-        })
         .subscribe();
+
+      if (!isMounted && channel) {
+        supabase.removeChannel(channel);
+        channel = null;
+      }
     });
 
     return () => {
+      isMounted = false;
       if (channel) {
         import('@/lib/supabase').then(({ supabase }) => {
-          supabase.removeChannel(channel);
+          if (channel) supabase.removeChannel(channel);
         });
       }
     };
@@ -444,24 +236,24 @@ const AppLayout: React.FC = () => {
   const [viewportHeight, setViewportHeight] = useState<string | number>('100dvh');
 
   useEffect(() => {
-    const initialHeight = window.innerHeight > 100 ? window.innerHeight : 0;
+    const initialHeight = window.innerHeight;
     
     const handleResize = () => {
       let keyboardOpen = false;
       
-      if (window.visualViewport && window.visualViewport.height > 100) {
+      if (window.visualViewport) {
         setViewportHeight(window.visualViewport.height);
-      } else if (window.innerHeight > 100) {
+      } else {
         setViewportHeight(window.innerHeight);
       }
       
       // Check window shrink (Android)
-      if (initialHeight > 100 && window.innerHeight > 100 && window.innerHeight < initialHeight * 0.8) {
+      if (window.innerHeight < initialHeight * 0.8) {
         keyboardOpen = true;
       }
       
       // Check visual viewport (iOS)
-      if (window.visualViewport && window.innerHeight > 100 && window.visualViewport.height > 100) {
+      if (window.visualViewport) {
         const offset = Math.max(0, window.innerHeight - window.visualViewport.height - window.visualViewport.pageTop);
         if (offset > 50) {
           keyboardOpen = true;
@@ -490,28 +282,29 @@ const AppLayout: React.FC = () => {
 
   const queryClient = useQueryClient();
   const mainRef = useRef<HTMLElement>(null);
+  
+  useEffect(() => {
+    // Force refresh data on browser reload (app mount)
+    queryClient.invalidateQueries();
+    useGlobalStore.getState().fetchHomeFeed(false, true);
+  }, []);
   const [pullProgress, setPullProgress] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const pullProgressRef = useRef(0);
 
   const onTouchStart = (e: React.TouchEvent) => {
-    const el = e.target as HTMLElement | null;
-    if (el && el.closest('nav, aside, a, button, input, textarea, select, [role="button"]')) {
-      setTouchStart(null);
-      return;
-    }
+    // DO NOT prevent default here or scrolling will break
     setTouchStart({ x: e.touches[0].clientX, y: e.touches[0].clientY });
   };
 
   const onTouchMove = (e: React.TouchEvent) => {
-    if (!touchStart || isRefreshing || isCinema || isMeet) return;
+    if (!touchStart || isRefreshing) return;
     
     let target = e.target as HTMLElement | null;
     let hasScrolledParent = false;
     let inChatArea = false;
     
     while (target && target !== document.body) {
-      if (target.id === 'chat-messages' || target.id === 'cinema-chat-container') {
+      if (target.id === 'chat-messages') {
         inChatArea = true;
       }
       if (target.scrollTop > 0) {
@@ -520,27 +313,21 @@ const AppLayout: React.FC = () => {
       target = target.parentElement;
     }
 
-    if (inChatArea || hasScrolledParent) return;
+    if (inChatArea) return; // Never pull-to-refresh inside active chat area
+    if (hasScrolledParent) return;
 
-    // For non-locked pages, also check mainEl
+    // For non-messages pages, also check mainEl
     const mainEl = mainRef.current;
-    if (!isLockedViewportPage && (!mainEl || mainEl.scrollTop > 0)) return;
+    if (!isMessages && (!mainEl || mainEl.scrollTop > 0)) return;
 
-    const currentX = e.touches[0].clientX;
     const currentY = e.touches[0].clientY;
     const distanceY = currentY - touchStart.y;
-    const distanceX = Math.abs(currentX - touchStart.x);
     
-    // Engage pull-to-refresh only on deliberate vertical downward drag (prevents jitter & per-frame re-renders during scroll)
-    if (distanceY > 24 && distanceY > distanceX * 1.5) {
-      const raw = Math.min((distanceY - 24) / 130, 1);
-      const quantized = Math.round(raw * 10) / 10;
-      if (quantized !== pullProgressRef.current) {
-        pullProgressRef.current = quantized;
-        setPullProgress(quantized);
-      }
-    } else if (pullProgressRef.current !== 0) {
-      pullProgressRef.current = 0;
+    // If pulling down
+    if (distanceY > 0) {
+      const progress = Math.min(distanceY / 150, 1);
+      setPullProgress(progress);
+    } else {
       setPullProgress(0);
     }
   };
@@ -553,17 +340,15 @@ const AppLayout: React.FC = () => {
     const distanceY = Math.abs(touchStart.y - touchEnd.y);
 
     // Pull to refresh trigger
-    if (pullProgressRef.current > 0.8 && !isRefreshing) {
+    if (pullProgress > 0.8 && !isRefreshing) {
       setIsRefreshing(true);
       try {
         await queryClient.refetchQueries();
       } finally {
         setIsRefreshing(false);
-        pullProgressRef.current = 0;
         setPullProgress(0);
       }
-    } else if (pullProgressRef.current !== 0) {
-      pullProgressRef.current = 0;
+    } else {
       setPullProgress(0);
     }
 
@@ -580,9 +365,9 @@ const AppLayout: React.FC = () => {
   const tabs = ['/', '/friends', '/reels', '/notifications', '/messages'];
 
   const handleSwipe = (direction: 'left' | 'right') => {
-     // Ignore swipe navigation inside messages/cinema/meet to avoid conflicts with chat & room controls
+     // Ignore swipe navigation inside messages completely to avoid conflicts with message touch functionality
      const currentPath = location.pathname;
-     if (currentPath.startsWith('/messages') || currentPath.startsWith('/cinema') || currentPath.startsWith('/meet')) return;
+     if (currentPath.startsWith('/messages')) return;
 
      let currentIndex = tabs.findIndex(tab => currentPath === tab || (tab !== '/' && currentPath.startsWith(tab)));
      
@@ -600,24 +385,20 @@ const AppLayout: React.FC = () => {
 
   return (
     <div 
-      className="app-viewport-shell w-full bg-[#f0f2f5] dark:bg-[#000000] flex flex-col transition-colors duration-300 overflow-hidden" 
-      style={isKeyboardOpen && typeof viewportHeight === 'number' ? { height: `${viewportHeight}px`, maxHeight: `${viewportHeight}px`, bottom: 'auto', paddingBottom: '0px' } : { paddingBottom: '0px' }}
+      className="w-full bg-[#f0f2f5] dark:bg-[#000000] flex flex-col transition-colors duration-300 overflow-hidden" 
+      style={{ height: typeof viewportHeight === 'number' ? `${viewportHeight}px` : viewportHeight, paddingBottom: '0px' }}
     >
       <div 
-        className="app-inner-shell flex w-full flex-1 min-h-0 max-h-full max-w-[1920px] mx-auto overflow-hidden relative"
+        className="flex w-full flex-1 min-h-0 max-w-[1920px] mx-auto overflow-hidden relative"
         onTouchStart={onTouchStart}
         onTouchMove={onTouchMove}
         onTouchEnd={onTouchEnd}
       >
         {!isAuthPage && <Navbar />}
-        {currentUser && <div className="hidden lg:block xl:min-w-[300px] shrink-0 sticky top-14 h-[calc(100vh-3.5rem)] overflow-y-auto"><Sidebar /></div>}
+        {currentUser && <div className="hidden md:block xl:min-w-[300px] shrink-0 sticky top-14 h-[calc(100vh-3.5rem)] overflow-y-auto"><Sidebar /></div>}
         <main 
           ref={mainRef}
-          className={`h-full max-h-full min-h-0 w-full flex-1 min-w-0 relative ${!isAuthPage ? 'pt-14' : ''} ${
-            isLockedViewportPage
-              ? `flex flex-col overflow-hidden ${isCinema || isMeet ? 'bg-black' : 'bg-white dark:bg-black'} ${!isKeyboardOpen ? (!shouldHideBottomNav ? 'pb-16 lg:pb-0' : 'md:pb-16 lg:pb-0') : ''}`
-              : 'block overflow-x-hidden overflow-y-auto scroll-container px-0 md:p-4 pb-24 lg:pb-6'
-          }`}
+          className={`w-full flex-1 flex flex-col min-w-0 ${!isAuthPage ? 'pt-14' : ''} md:pb-0 ${isMessages ? 'overflow-hidden bg-white dark:bg-black' : 'overflow-x-hidden overflow-y-auto px-0 md:p-4'} relative`}
         >
           {/* Pull to Refresh Indicator */}
           {(pullProgress > 0 || isRefreshing) && (
@@ -638,11 +419,11 @@ const AppLayout: React.FC = () => {
             </div>
           )}
 
-          <div className={isLockedViewportPage ? 'flex-1 w-full flex flex-col min-h-0 max-h-full overflow-hidden' : 'w-full'}>
+          <div className="flex-1 w-full flex flex-col min-h-0">
+          <ErrorBoundary>
           <Suspense fallback={
-            <div className="h-full flex flex-col items-center justify-center min-h-[50vh] gap-3">
+            <div className="h-full flex items-center justify-center min-h-[50vh]">
               <div className="fast-spin rounded-full h-8 w-8 border-t-2 border-b-2 border-[#1877F2]"></div>
-              <span className="text-xs font-semibold text-gray-500 dark:text-gray-400">Loading Next...</span>
             </div>
           }>
             <Routes>
@@ -655,24 +436,11 @@ const AppLayout: React.FC = () => {
               <Route path="/features" element={<Features />} />
               <Route path="/about" element={<Features />} />
               <Route path="/child-safety" element={<ChildSafety />} />
-              <Route
-                path="/profile"
-                element={
-                  currentUser ? (
-                    <Navigate to={`/profile/${currentUser.username || currentUser.id}`} replace />
-                  ) : (
-                    <GuestLockedView
-                      title="Your Profile"
-                      description="Sign in or create an account to view your profile, posts, and friends."
-                    />
-                  )
-                }
-              />
               <Route path="/profile/:username" element={<Profile />} />
 
               {/* Auth Pages */}
-              <Route path="/login" element={!currentUser ? <Login /> : <AuthRouteRedirect />} />
-              <Route path="/register" element={!currentUser ? <Register /> : <AuthRouteRedirect />} />
+              <Route path="/login" element={!currentUser ? <Login /> : <Navigate to="/" />} />
+              <Route path="/register" element={!currentUser ? <Register /> : <Navigate to="/" />} />
 
               {/* Protected Features with Guest Locked View */}
               <Route 
@@ -715,11 +483,12 @@ const AppLayout: React.FC = () => {
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </Suspense>
+          </ErrorBoundary>
           </div>
         </main>
       </div>
-      {!isAuthPage && !isKeyboardOpen && (
-        <div className={`fixed bottom-0 left-0 right-0 z-[100] lg:hidden ${shouldHideBottomNav ? 'hidden md:block' : ''}`}>
+      {!isAuthPage && !shouldHideBottomNav && (
+        <div className="z-[100] relative w-full shrink-0 md:hidden">
           <BottomNav />
         </div>
       )}
@@ -728,306 +497,178 @@ const AppLayout: React.FC = () => {
   );
 };
 
-class RobotErrorBoundary extends React.Component<{ children: React.ReactNode }, { hasError: boolean }> {
-  constructor(props: { children: React.ReactNode }) {
-    super(props);
-    this.state = { hasError: false };
-  }
-  static getDerivedStateFromError() {
-    return { hasError: true };
-  }
-  componentDidCatch(err: any) {
-    console.warn('NextoRobot render skipped due to device/WebGL issue:', err);
-  }
-  render() {
-    if (this.state.hasError) return null;
-    return this.props.children;
-  }
-}
-
 const App: React.FC = () => {
   useWakeLock();
-  const [robotBootReady, setRobotBootReady] = useState(false);
 
   useEffect(() => {
-    // 1. STATIC BUILD VERSION TRACKING & SILENT LEGACY CACHE CLEANUP (preserve active workbox precache)
-    const isProd = Boolean((import.meta as any).env?.PROD);
+    // 1. STATIC BUILD VERSION TRACKING & CACHE INVALIDATION
     const currentVersion = (import.meta as any).env?.VITE_BUILD_TIME;
-    if (isProd && typeof window !== 'undefined' && currentVersion) {
-      const storedVersion = safeLocalGet('app_build_version');
-      if (storedVersion !== currentVersion) {
-        safeLocalSet('app_build_version', currentVersion);
-        try {
-          if ('caches' in window && (window as any).caches) {
-            (window as any).caches.keys().then((names: string[]) => {
-              names.forEach((name) => {
-                if (
-                  name.startsWith('precache-v') ||
-                  name === 'next-html-shell-v1' ||
-                  name === 'next-html-shell-v2' ||
-                  name === 'next-assets-v1' ||
-                  (name.startsWith('next-html-shell-') && name !== `next-html-shell-${currentVersion}`)
-                ) {
-                  (window as any).caches.delete(name).catch(() => {});
-                }
+    if (typeof window !== 'undefined' && currentVersion) {
+      const storedVersion = localStorage.getItem('app_build_version');
+      if (storedVersion && storedVersion !== currentVersion) {
+        console.log('New build detected, purging caches and reloading...');
+        localStorage.setItem('app_build_version', currentVersion);
+        if ('caches' in window && (window as any).caches) {
+          (window as any).caches.keys().then((names: string[]) => {
+            Promise.all(names.map(name => (window as any).caches.delete(name)))
+              .then(() => {
+                window.location.reload();
               });
-            }).catch(() => {});
-          }
-        } catch (_) {}
+          });
+        } else {
+          window.location.reload();
+        }
+      } else if (!storedVersion) {
+        localStorage.setItem('app_build_version', currentVersion);
       }
     }
-    if (isStandaloneMode()) {
-      markPwaInstalled();
-    }
-
-    // Mount floating robot right after initial UI paint so home feed is interactive in 0ms
-    let cancelled = false;
-    const bootTimer = window.setTimeout(() => {
-      if (!cancelled) setRobotBootReady(true);
-    }, 650);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(bootTimer);
-    };
   }, []);
 
-  const reinstallLogoutPendingRef = useRef<boolean>(consumePendingReinstallLogout());
-
   const [currentUser, setCurrentUser] = useState<User | null>(() => {
-    if (reinstallLogoutPendingRef.current) return null;
-    return safeGetStoredUser();
+    const saved = localStorage.getItem('next_media_user');
+    return saved ? JSON.parse(saved) : null;
   });
   const [loadingAuth, setLoadingAuth] = useState(() => {
-    if (reinstallLogoutPendingRef.current) return false;
-    if (safeGetStoredUser()) return false;
-    // Never block guests with a loading screen on public/auth/locked routes; only hold briefly on /settings redirect
-    const initialPath = typeof window !== 'undefined' ? window.location.pathname : '/';
-    return initialPath.startsWith('/settings');
+    return localStorage.getItem('next_media_user') ? false : true;
   });
 
   const [darkMode, setDarkMode] = useState(() => {
-    return safeLocalGet('next_media_theme') === 'dark';
+    return localStorage.getItem('next_media_theme') === 'dark';
   });
 
   const [desktopMode, setDesktopMode] = useState(() => {
-    return safeLocalGet('next_media_desktop') === 'true';
+    return localStorage.getItem('next_media_desktop') === 'true';
   });
 
   const [nextoEnabled, setNextoEnabled] = useState(() => {
-    const saved = safeLocalGet('next_media_nexto');
+    const saved = localStorage.getItem('next_media_nexto');
     return saved === null ? true : saved === 'true';
   });
 
-  const [robotMode, setRobotModeState] = useState<NextoRobotMode>(() => {
-    const saved = safeLocalGet('next_media_robot_mode');
-    return saved === '2d' ? '2d' : DEFAULT_ROBOT_MODE;
-  });
-
-  const setRobotMode = (mode: NextoRobotMode) => {
-    setRobotModeState(mode);
-    safeLocalSet('next_media_robot_mode', mode);
-  };
-
   const [robotSize, setRobotSizeState] = useState(() => {
-    const saved = safeLocalGet('next_media_robot_size');
+    const saved = localStorage.getItem('next_media_robot_size');
     return saved ? parseInt(saved, 10) : 80;
   });
 
   const setRobotSize = (size: number) => {
     setRobotSizeState(size);
-    safeLocalSet('next_media_robot_size', String(size));
+    localStorage.setItem('next_media_robot_size', String(size));
   };
-
-  const [robotBrightness, setRobotBrightnessState] = useState(() => {
-    const versionKey = 'next_media_robot_brightness_v2';
-    const migrated = safeLocalGet(versionKey);
-    const saved = safeLocalGet('next_media_robot_brightness');
-    if (!migrated) {
-      safeLocalSet(versionKey, '1');
-      if (!saved || saved === '100') {
-        return DEFAULT_ROBOT_BRIGHTNESS;
-      }
-    }
-    const parsed = saved ? parseInt(saved, 10) : NaN;
-    return Number.isFinite(parsed)
-      ? Math.min(MAX_ROBOT_BRIGHTNESS, Math.max(MIN_ROBOT_BRIGHTNESS, parsed))
-      : DEFAULT_ROBOT_BRIGHTNESS;
-  });
-
-  const setRobotBrightness = (brightness: number) => {
-    const clamped = Math.min(MAX_ROBOT_BRIGHTNESS, Math.max(MIN_ROBOT_BRIGHTNESS, brightness));
-    setRobotBrightnessState(clamped);
-    safeLocalSet('next_media_robot_brightness', String(clamped));
-    safeLocalSet('next_media_robot_brightness_v2', '1');
-  };
-
-  const [robotEmote, setRobotEmoteState] = useState<AnyNextoEmoteId>(() => {
-    const saved = safeLocalGet('next_media_robot_emote');
-    return isValidNextoEmote(saved) ? saved : DEFAULT_ROBOT_EMOTE;
-  });
-
-  const setRobotEmote = (emote: AnyNextoEmoteId) => {
-    setRobotEmoteState(emote);
-    safeLocalSet('next_media_robot_emote', emote);
-  };
-
-  const [robotEmoteEnabled, setRobotEmoteEnabledState] = useState(() => {
-    const saved = safeLocalGet('next_media_robot_emote_enabled');
-    return saved === null ? true : saved === 'true';
-  });
-
-  const setRobotEmoteEnabled = (enabled: boolean) => {
-    setRobotEmoteEnabledState(enabled);
-    safeLocalSet('next_media_robot_emote_enabled', String(enabled));
-  };
-
-  const [robotEmoteNonce, setRobotEmoteNonce] = useState(0);
-  const triggerRobotEmote = () => setRobotEmoteNonce((n) => n + 1);
 
   const [bottomBarSize, setBottomBarSizeState] = useState<'small'|'medium'|'large'>(() => {
-    return (safeLocalGet('next_media_bottombarsize') as 'small'|'medium'|'large') || 'medium';
+    return (localStorage.getItem('next_media_bottombarsize') as 'small'|'medium'|'large') || 'medium';
   });
   const setBottomBarSize = (size: 'small'|'medium'|'large') => {
     setBottomBarSizeState(size);
-    safeLocalSet('next_media_bottombarsize', size);
+    localStorage.setItem('next_media_bottombarsize', size);
   };
 
   const [iconColor, setIconColorState] = useState(() => {
-    return safeLocalGet('next_media_iconcolor') || '#1877F2';
+    return localStorage.getItem('next_media_iconcolor') || '#1877F2';
   });
   const setIconColor = (color: string) => {
     setIconColorState(color);
-    safeLocalSet('next_media_iconcolor', color);
+    localStorage.setItem('next_media_iconcolor', color);
   };
 
   const [autoplayVideos, setAutoplayVideosState] = useState(() => {
-    const saved = safeLocalGet('next_media_autoplay');
+    const saved = localStorage.getItem('next_media_autoplay');
     return saved === null ? true : saved === 'true';
   });
   const setAutoplayVideos = (val: boolean) => {
     setAutoplayVideosState(val);
-    safeLocalSet('next_media_autoplay', String(val));
+    localStorage.setItem('next_media_autoplay', String(val));
   };
 
   const [saveDataMode, setSaveDataModeState] = useState(() => {
-    const saved = safeLocalGet('next_media_savedata');
+    const saved = localStorage.getItem('next_media_savedata');
     return saved === 'true';
   });
   const setSaveDataMode = (val: boolean) => {
     setSaveDataModeState(val);
-    safeLocalSet('next_media_savedata', String(val));
+    localStorage.setItem('next_media_savedata', String(val));
   };
 
   const [highContrastMode, setHighContrastModeState] = useState(() => {
-    const saved = safeLocalGet('next_media_highcontrast');
+    const saved = localStorage.getItem('next_media_highcontrast');
     return saved === 'true';
   });
   const setHighContrastMode = (val: boolean) => {
     setHighContrastModeState(val);
-    safeLocalSet('next_media_highcontrast', String(val));
+    localStorage.setItem('next_media_highcontrast', String(val));
   };
 
   const [hapticFeedback, setHapticFeedbackState] = useState(() => {
-    const saved = safeLocalGet('next_media_haptic');
+    const saved = localStorage.getItem('next_media_haptic');
     return saved === null ? true : saved === 'true';
   });
   const setHapticFeedback = (val: boolean) => {
     setHapticFeedbackState(val);
-    safeLocalSet('next_media_haptic', String(val));
+    localStorage.setItem('next_media_haptic', String(val));
   };
 
   const [animationsEnabled, setAnimationsEnabledState] = useState(() => {
-    const saved = safeLocalGet('next_media_animations');
+    const saved = localStorage.getItem('next_media_animations');
     return saved === null ? true : saved === 'true';
   });
   const setAnimationsEnabled = (val: boolean) => {
     setAnimationsEnabledState(val);
-    safeLocalSet('next_media_animations', String(val));
+    localStorage.setItem('next_media_animations', String(val));
   };
 
   const [incognitoMode, setIncognitoModeState] = useState(() => {
-    const saved = safeLocalGet('next_media_incognito');
+    const saved = localStorage.getItem('next_media_incognito');
     return saved === 'true';
   });
   const setIncognitoMode = (val: boolean) => {
     setIncognitoModeState(val);
-    safeLocalSet('next_media_incognito', String(val));
+    localStorage.setItem('next_media_incognito', String(val));
   };
 
   const [soundEffects, setSoundEffectsState] = useState(() => {
-    const saved = safeLocalGet('next_media_sound');
+    const saved = localStorage.getItem('next_media_sound');
     return saved === 'true';
   });
   const setSoundEffects = (val: boolean) => {
     setSoundEffectsState(val);
-    safeLocalSet('next_media_sound', String(val));
+    localStorage.setItem('next_media_sound', String(val));
   };
 
   const [compactFeed, setCompactFeedState] = useState(() => {
-    const saved = safeLocalGet('next_media_compactfeed');
+    const saved = localStorage.getItem('next_media_compactfeed');
     return saved === 'true';
   });
   const setCompactFeed = (val: boolean) => {
     setCompactFeedState(val);
-    safeLocalSet('next_media_compactfeed', String(val));
+    localStorage.setItem('next_media_compactfeed', String(val));
   };
 
   const [showAllReels, setShowAllReelsState] = useState(() => {
-    const saved = safeLocalGet('next_media_showallreels');
+    const saved = localStorage.getItem('next_media_showallreels');
     return saved === 'true'; // Default is false to show only uploaded
   });
   const setShowAllReels = (val: boolean) => {
     setShowAllReelsState(val);
-    safeLocalSet('next_media_showallreels', String(val));
+    localStorage.setItem('next_media_showallreels', String(val));
   };
 
-  const [autoLoginOnReinstall, setAutoLoginOnReinstallState] = useState<boolean>(() => {
-    return isAutoLoginOnReinstallEnabled(); // Default is false (OFF)
-  });
-  const setAutoLoginOnReinstall = (val: boolean) => {
-    setAutoLoginOnReinstallState(val);
-    setAutoLoginOnReinstallEnabled(val);
-  };
-
-  const [textSize, setTextSizeState] = useState<'normal' | 'large' | 'extra-large'>(() => {
-    const saved = safeLocalGet('next_media_textsize');
-    return (saved === 'large' || saved === 'extra-large') ? saved : 'normal';
-  });
-  const setTextSize = (size: 'normal' | 'large' | 'extra-large') => {
-    setTextSizeState(size);
-    safeLocalSet('next_media_textsize', size);
-  };
-
-  const [messageAlerts, setMessageAlertsState] = useState<boolean>(() => {
-    return safeLocalGet('next_media_msg_alerts') !== 'false';
-  });
-  const setMessageAlerts = (val: boolean) => {
-    setMessageAlertsState(val);
-    safeLocalSet('next_media_msg_alerts', String(val));
-  };
-
-  const [mentionAlerts, setMentionAlertsState] = useState<boolean>(() => {
-    return safeLocalGet('next_media_mention_alerts') !== 'false';
-  });
-  const setMentionAlerts = (val: boolean) => {
-    setMentionAlertsState(val);
-    safeLocalSet('next_media_mention_alerts', String(val));
-  };
+  useEffect(() => {
+    const savedSize = (localStorage.getItem('next_media_textsize') as 'normal' | 'large' | 'extra-large') || 'normal';
+    document.documentElement.classList.remove('text-sm', 'text-base', 'text-lg');
+    if (savedSize === 'normal') document.documentElement.classList.add('text-sm');
+    else if (savedSize === 'large') document.documentElement.classList.add('text-base');
+    else if (savedSize === 'extra-large') document.documentElement.classList.add('text-lg');
+  }, []);
 
   useEffect(() => {
     if (darkMode) {
       document.documentElement.classList.add('dark');
-      safeLocalSet('next_media_theme', 'dark');
+      localStorage.setItem('next_media_theme', 'dark');
     } else {
       document.documentElement.classList.remove('dark');
-      safeLocalSet('next_media_theme', 'light');
+      localStorage.setItem('next_media_theme', 'light');
     }
   }, [darkMode]);
-
-  useEffect(() => {
-    document.documentElement.style.fontSize =
-      textSize === 'extra-large' ? '19px' : textSize === 'large' ? '17.5px' : '16px';
-  }, [textSize]);
 
   useEffect(() => {
     if (highContrastMode) {
@@ -1045,17 +686,7 @@ const App: React.FC = () => {
     }
   }, [animationsEnabled]);
 
-  useEffect(() => {
-    if (!nextoEnabled || robotMode === '2d' || saveDataMode) return;
-    const navConn = typeof navigator !== 'undefined' ? (navigator as any).connection : null;
-    if (navConn && (navConn.saveData || navConn.effectiveType === '2g' || navConn.effectiveType === 'slow-2g')) {
-      return;
-    }
-    const timer = setTimeout(() => {
-      preloadNextoGlbBuffer().catch(() => {});
-    }, 2400);
-    return () => clearTimeout(timer);
-  }, [nextoEnabled, robotMode, saveDataMode]);
+
 
   useEffect(() => {
     let viewportMeta = document.querySelector('meta[name="viewport"]');
@@ -1067,17 +698,17 @@ const App: React.FC = () => {
     
     if (desktopMode) {
       viewportMeta.setAttribute('content', 'width=1024');
-      safeLocalSet('next_media_desktop', 'true');
+      localStorage.setItem('next_media_desktop', 'true');
     } else {
       viewportMeta.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content');
-      safeLocalSet('next_media_desktop', 'false');
+      localStorage.setItem('next_media_desktop', 'false');
     }
   }, [desktopMode]);
 
   const toggleDarkMode = () => {
     const newVal = !darkMode;
     setDarkMode(newVal);
-    safeLocalSet('next_media_theme', newVal ? 'dark' : 'light');
+    localStorage.setItem('next_media_theme', newVal ? 'dark' : 'light');
     if (newVal) {
       document.documentElement.classList.add('dark');
     } else {
@@ -1088,12 +719,12 @@ const App: React.FC = () => {
   const toggleDesktopMode = () => {
     const newVal = !desktopMode;
     setDesktopMode(newVal);
-    safeLocalSet('next_media_desktop', String(newVal));
+    localStorage.setItem('next_media_desktop', String(newVal));
   };
   const toggleNexto = () => {
     const newVal = !nextoEnabled;
     setNextoEnabled(newVal);
-    safeLocalSet('next_media_nexto', String(newVal));
+    localStorage.setItem('next_media_nexto', String(newVal));
   };
 
   const logout = async () => {
@@ -1118,152 +749,148 @@ const App: React.FC = () => {
     }
 
     // Preserve critical settings and saved accounts
-    const savedAccounts = safeLocalGet('next_saved_accounts');
-    const theme = safeLocalGet('next_media_theme');
-    const desktop = safeLocalGet('next_media_desktop');
-    const nexto = safeLocalGet('next_media_nexto');
-    const robotModeSaved = safeLocalGet('next_media_robot_mode');
-    const robotSizeSaved = safeLocalGet('next_media_robot_size');
-    const robotBrightnessSaved = safeLocalGet('next_media_robot_brightness');
-    const robotEmoteSaved = safeLocalGet('next_media_robot_emote');
-    const robotEmoteEnabledSaved = safeLocalGet('next_media_robot_emote_enabled');
-    const keyboardHeight = safeLocalGet('saved_keyboard_height');
-    const autoLoginReinstall = safeLocalGet(AUTO_LOGIN_REINSTALL_KEY);
-    const pwaInstalled = safeLocalGet('next_pwa_installed');
-    const savedTextSize = safeLocalGet('next_media_textsize');
-    const savedMsgAlerts = safeLocalGet('next_media_msg_alerts');
-    const savedMentionAlerts = safeLocalGet('next_media_mention_alerts');
+    const savedAccounts = localStorage.getItem('next_saved_accounts');
+    const theme = localStorage.getItem('next_media_theme');
+    const desktop = localStorage.getItem('next_media_desktop');
+    const nexto = localStorage.getItem('next_media_nexto');
+    const keyboardHeight = localStorage.getItem('saved_keyboard_height');
 
     // Clear local storage and session storage
-    safeLocalClear();
-    safeSessionClear();
+    localStorage.clear();
+    sessionStorage.clear();
 
     // Restore preserved values
-    if (savedAccounts) safeLocalSet('next_saved_accounts', savedAccounts);
-    if (theme) safeLocalSet('next_media_theme', theme);
-    if (desktop) safeLocalSet('next_media_desktop', desktop);
-    if (nexto) safeLocalSet('next_media_nexto', nexto);
-    if (robotModeSaved) safeLocalSet('next_media_robot_mode', robotModeSaved);
-    if (robotSizeSaved) safeLocalSet('next_media_robot_size', robotSizeSaved);
-    if (robotBrightnessSaved) safeLocalSet('next_media_robot_brightness', robotBrightnessSaved);
-    if (robotEmoteSaved) safeLocalSet('next_media_robot_emote', robotEmoteSaved);
-    if (robotEmoteEnabledSaved) safeLocalSet('next_media_robot_emote_enabled', robotEmoteEnabledSaved);
-    if (keyboardHeight) safeLocalSet('saved_keyboard_height', keyboardHeight);
-    if (autoLoginReinstall !== null) safeLocalSet(AUTO_LOGIN_REINSTALL_KEY, autoLoginReinstall);
-    if (pwaInstalled !== null) safeLocalSet('next_pwa_installed', pwaInstalled);
-    if (savedTextSize) safeLocalSet('next_media_textsize', savedTextSize);
-    if (savedMsgAlerts !== null) safeLocalSet('next_media_msg_alerts', savedMsgAlerts);
-    if (savedMentionAlerts !== null) safeLocalSet('next_media_mention_alerts', savedMentionAlerts);
+    if (savedAccounts) localStorage.setItem('next_saved_accounts', savedAccounts);
+    if (theme) localStorage.setItem('next_media_theme', theme);
+    if (desktop) localStorage.setItem('next_media_desktop', desktop);
+    if (nexto) localStorage.setItem('next_media_nexto', nexto);
+    if (keyboardHeight) localStorage.setItem('saved_keyboard_height', keyboardHeight);
 
     setCurrentUser(null);
     window.location.href = '/login';
   };
 
   useEffect(() => {
-    if (currentUser?.id) {
-      const { password: _removedPwd, ...cleanCurrentUser } = currentUser as any;
-      safeLocalSet('next_media_user', JSON.stringify(cleanCurrentUser));
-      useGlobalStore.getState().setCurrentUser(cleanCurrentUser);
-      flushPendingFCMToken(currentUser.id).catch(() => {});
-
-      // Ensure native Android WebView push permission or Web Notification permission
-      if ((window as any).AndroidApp && typeof (window as any).AndroidApp.requestPushPermission === 'function') {
-        requestNotificationPermission();
-      } else if (typeof window !== 'undefined' && 'Notification' in window) {
-        try {
-          const perm = Notification.permission;
-          if (perm === 'default') {
-             setTimeout(() => {
-               toast('Enable Push Notifications', {
-                  description: 'Get real-time alerts for new messages.',
-                  action: {
-                    label: 'Allow',
-                    onClick: async () => {
-                      await requestNotificationPermission();
-                    }
-                  },
-                  duration: Infinity,
-                  id: 'notif-prompt'
-               });
-             }, 2000);
-          } else if (perm === 'granted') {
-             requestNotificationPermission(); // Gets FCM token silently
-          }
-        } catch (_) {}
-      }
-
-      // One-time background sync of current user & public legacy profiles to Supabase (deferred so startup stays 100% responsive)
-      const syncKey = `supa_self_synced_${currentUser.id}`;
-      let backfillTimer: any;
-      if (!safeSessionGet(syncKey)) {
-        safeSessionSet(syncKey, '1');
-        backfillTimer = setTimeout(() => {
-          syncProfileToSupabase(currentUser).catch(() => {});
-          backfillPublicProfilesOnce().catch(() => {});
-        }, 3500);
-      }
-
-      // Initialize global listeners via Zustand Store after UI mounts and Dexie hydrates
-      let cancelled = false;
-      let unsubMessages: any;
-      let unsubNotifs: any;
+    if (currentUser) {
+      localStorage.setItem('next_media_user', JSON.stringify(currentUser));
+      useGlobalStore.getState().setCurrentUser(currentUser);
       
+      // Request notification on explicit user gesture
+      if (typeof window !== 'undefined' && 'Notification' in window) {
+        if (Notification.permission === 'default') {
+           setTimeout(() => {
+             toast('Enable Push Notifications', {
+                description: 'Get real-time alerts for new messages.',
+                action: {
+                  label: 'Allow',
+                  onClick: async () => {
+                    await requestNotificationPermission();
+                  }
+                },
+                duration: Infinity,
+                id: 'notif-prompt'
+             });
+           }, 2000);
+        } else if (Notification.permission === 'granted') {
+           requestNotificationPermission(); // Gets FCM token silently
+        }
+      }
+
+      // Initialize global listeners via Zustand Store after UI mounts and Dexie hydrates,
+      // with Capacitor & Browser visibility lifecycle management to prevent background battery drain / ANR.
+      let cancelled = false;
+      let unsubMessages: (() => void) | null = null;
+      let unsubNotifs: (() => void) | null = null;
+      let capAppHandle: any = null;
+
+      const startListeners = () => {
+        if (cancelled) return;
+        if (!unsubMessages) {
+          unsubMessages = useGlobalStore.getState().initMessageListener(currentUser.id);
+        }
+        if (!unsubNotifs) {
+          unsubNotifs = useGlobalStore.getState().initNotificationListener(currentUser.id);
+        }
+      };
+
+      const stopListeners = () => {
+        if (unsubMessages) {
+          try { unsubMessages(); } catch (_) {}
+          unsubMessages = null;
+        }
+        if (unsubNotifs) {
+          try { unsubNotifs(); } catch (_) {}
+          unsubNotifs = null;
+        }
+      };
+
+      const handleVisibilityChange = () => {
+        if (document.visibilityState === 'hidden') {
+          stopListeners();
+        } else if (document.visibilityState === 'visible') {
+          startListeners();
+        }
+      };
+
       localDB.open().then(() => {
         if (cancelled) return;
-        unsubMessages = useGlobalStore.getState().initMessageListener(currentUser.id);
-        unsubNotifs = useGlobalStore.getState().initNotificationListener(currentUser.id);
+        if (document.visibilityState !== 'hidden') {
+          startListeners();
+        }
       }).catch(console.warn);
+
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+      window.addEventListener('pagehide', stopListeners);
+      window.addEventListener('pageshow', startListeners);
+
+      // Attach native Capacitor App lifecycle listener if running inside Capacitor WebView
+      const capAppPlugin = (window as any)?.Capacitor?.Plugins?.App;
+      if (capAppPlugin && typeof capAppPlugin.addListener === 'function') {
+        capAppHandle = capAppPlugin.addListener('appStateChange', (state: { isActive: boolean }) => {
+          if (state?.isActive) {
+            startListeners();
+          } else {
+            stopListeners();
+          }
+        });
+      }
 
       return () => {
         cancelled = true;
-        if (backfillTimer) clearTimeout(backfillTimer);
-        if (unsubMessages) unsubMessages();
-        if (unsubNotifs) unsubNotifs();
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+        window.removeEventListener('pagehide', stopListeners);
+        window.removeEventListener('pageshow', startListeners);
+        if (capAppHandle && typeof capAppHandle.remove === 'function') {
+          capAppHandle.remove();
+        } else if (capAppHandle && typeof capAppHandle.then === 'function') {
+          capAppHandle.then((h: any) => h?.remove?.()).catch(() => {});
+        }
+        stopListeners();
       };
     }
   }, [currentUser?.id]);
 
   useEffect(() => {
     let unmounted = false;
-    (window as any).__NEXT_APP_MOUNTED = true;
-
-    // Hard failsafe: never keep the router blocked on Loading Next... for more than 1.5s on slow BD carriers
-    const authUnlockTimer = setTimeout(() => {
-      if (!unmounted) {
-        setLoadingAuth(false);
-      }
-    }, 1500);
 
     const handleRedirectResult = async () => {
       try {
-        const result = await withTimeout(getRedirectResult(auth), 4000, null as any);
+        const result = await getRedirectResult(auth);
         if (result && result.user) {
-          const userDoc = await withTimeout(getDoc(doc(db, 'profiles', result.user.uid)), 3500, null as any);
-          if (!userDoc || !userDoc.exists()) {
-            const emailBase = result.user.email?.split('@')[0] || result.user.uid.substring(0, 8);
-            const uniqueUsername = await withTimeout(ensureUniqueUsername(emailBase, result.user.uid), 2500, emailBase);
-            const { generateBio } = await import('@/services/geminiService');
-            const bio = await withTimeout(generateBio(uniqueUsername), 2500, 'Exploring Next.');
+          const userDoc = await getDoc(doc(db, 'profiles', result.user.uid));
+          if (!userDoc.exists()) {
+            const emailUser = result.user.email?.split('@')[0] || result.user.uid.substring(0, 8);
+            const bio = await generateBio(emailUser);
             const newProfile = {
-               username: uniqueUsername,
-               display_name: result.user.displayName || uniqueUsername,
+               username: emailUser,
+               display_name: result.user.displayName || emailUser,
                email: result.user.email,
                bio: bio,
-               avatar_url: result.user.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${uniqueUsername}`,
+               avatar_url: result.user.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${emailUser}`,
                created_at: new Date().toISOString()
             };
-            try {
-              await withTimeout(setDoc(doc(db, 'profiles', result.user.uid), newProfile), 3000, undefined as any);
-            } catch (_) {}
-            const fullProfile = { id: result.user.uid, ...newProfile };
-            syncProfileToSupabase(fullProfile).catch(() => {});
-            cacheUserInDexie(fullProfile).catch(() => {});
-            if (!unmounted) setCurrentUser(fullProfile as any);
-          } else {
-            const existingProfile = { id: userDoc.id, ...userDoc.data() };
-            syncProfileToSupabase(existingProfile).catch(() => {});
-            cacheUserInDexie(existingProfile).catch(() => {});
-            if (!unmounted) setCurrentUser(existingProfile as any);
+            await setDoc(doc(db, 'profiles', result.user.uid), newProfile);
+            if (!unmounted) setCurrentUser({ id: result.user.uid, ...newProfile } as any);
           }
         }
       } catch (err) {
@@ -1273,34 +900,13 @@ const App: React.FC = () => {
     
     handleRedirectResult();
 
-    const handleReinstallForceLogout = () => {
-      reinstallLogoutPendingRef.current = false;
-      setCurrentUser(null);
-      setLoadingAuth(false);
-    };
-    window.addEventListener('next_force_logout_reinstall', handleReinstallForceLogout);
-
-    if (reinstallLogoutPendingRef.current && !isAutoLoginOnReinstallEnabled()) {
-      enforceFreshLoginAfterReinstall().catch(() => {});
-    }
-
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      if (reinstallLogoutPendingRef.current && !isAutoLoginOnReinstallEnabled()) {
-         reinstallLogoutPendingRef.current = false;
-         await enforceFreshLoginAfterReinstall();
-         if (!unmounted) {
-           setCurrentUser(null);
-           setLoadingAuth(false);
-         }
-         return;
-      }
-
       if (user) {
          fetchUserProfile(user.uid);
       } else {
-         const savedUser = safeGetStoredUser();
-         if (savedUser) {
-           setCurrentUser(savedUser);
+         const saved = localStorage.getItem('next_media_user');
+         if (saved) {
+           setCurrentUser(JSON.parse(saved));
          } else {
            setCurrentUser(null);
          }
@@ -1310,92 +916,93 @@ const App: React.FC = () => {
 
     return () => {
       unmounted = true;
-      clearTimeout(authUnlockTimer);
-      window.removeEventListener('next_force_logout_reinstall', handleReinstallForceLogout);
       unsubscribe();
     };
   }, []);
 
   const fetchUserProfile = async (userId: string) => {
     try {
-      // 1. Strict Local-Lock Rule: Check Dexie first (with 1.5s safety timeout)
-      const localUser = await withTimeout(localDB.users.get(userId), 1500, undefined);
+      // 1. Hydrate immediately from Dexie cache for 0ms startup, then sync fresh profile in background
+      let hadLocal = false;
+      const localUser = await localDB.users.get(userId).catch(() => null);
       if (localUser) {
-        console.log("Local-Lock: Loaded user from Dexie, blocking Firebase request.");
-        setCurrentUser(localUser as any);
+        hadLocal = true;
+        const normalizedLocal: any = {
+          ...localUser,
+          id: localUser.id,
+          display_name: localUser.display_name || localUser.name || localUser.username || 'User',
+          avatar_url: localUser.avatar_url || localUser.avatar || '',
+        };
+        setCurrentUser(normalizedLocal);
         setLoadingAuth(false);
-        const syncKey = `supa_self_synced_${userId}`;
-        if (!safeSessionGet(syncKey)) {
-          safeSessionSet(syncKey, '1');
-          syncProfileToSupabase(localUser).catch(() => {});
-        }
-        return;
       }
 
-      // Immediately prefer Supabase smart fetch (backed by resilient proxy fallback!) first if Firestore stalls
-      let data: any = await withTimeout(fetchProfileSmart(userId), 4500, null);
-
-      if (!data) {
-        for (let attempts = 0; attempts < 2; attempts++) {
-          try {
-            const userDoc = await withTimeout(getDoc(doc(db, 'profiles', userId)), 3000, null as any);
-            if (userDoc && userDoc.exists()) {
-              data = { id: userDoc.id, ...userDoc.data() };
-              break;
-            }
-          } catch (dbErr) {
-            console.warn("Firestore error during profile fetch:", dbErr);
-            break;
-          }
-          await new Promise(resolve => setTimeout(resolve, 400));
+      // 2. Stale-while-revalidate: Fetch authoritative profile from Firestore
+      let data: any = null;
+      try {
+        const userDoc = await getDoc(doc(db, 'profiles', userId));
+        if (userDoc.exists()) {
+          data = { id: userDoc.id, ...userDoc.data() };
+          delete data.password;
         }
+      } catch (dbErr) {
+        console.warn("Firestore profile sync skipped (offline/quota):", dbErr);
       }
-        
+
       if (data) {
-        syncProfileToSupabase(data).catch(() => {});
+        await localDB.users.put({
+          id: data.id,
+          name: data.display_name || data.name || '',
+          display_name: data.display_name || data.name || '',
+          username: data.username || '',
+          avatar: data.avatar_url || data.avatar || '',
+          avatar_url: data.avatar_url || data.avatar || '',
+          email: data.email || '',
+          is_verified: !!data.is_verified,
+        }).catch(() => {});
 
-        const { password: _removedPwd, ...cachedCopy } = { ...data };
-        if (cachedCopy.avatar_url) {
-           cachedCopy.avatar_url = await withTimeout(getBase64Image(cachedCopy.avatar_url), 2500, cachedCopy.avatar_url);
+        setCurrentUser(data as User);
+        localStorage.setItem('next_media_user', JSON.stringify(data));
+      } else if (!hadLocal) {
+        const saved = localStorage.getItem('next_media_user');
+        if (saved) {
+          const parsedSaved = JSON.parse(saved);
+          if (parsedSaved.id === userId) {
+            setCurrentUser(parsedSaved);
+            return;
+          }
         }
-        
-        cacheUserInDexie(cachedCopy).catch(() => {});
-
-        setCurrentUser(cachedCopy as User);
-        safeLocalSet('next_media_user', JSON.stringify(cachedCopy));
-      } else {
-        console.warn("Profile not found or DB unreachable. Falling back to local/auth data.");
-        const parsedSaved = safeGetStoredUser();
-        if (parsedSaved && parsedSaved.id === userId) {
-          syncProfileToSupabase(parsedSaved).catch(() => {});
-          setCurrentUser(parsedSaved);
-          return;
-        }
-        // If no local storage matches, create user from Firebase Auth and sync to Supabase
         if (auth.currentUser) {
-          const emailBase = auth.currentUser.email?.split('@')[0] || userId.substring(0, 8);
-          const uniqueUsername = await ensureUniqueUsername(emailBase, userId);
-          const authFallback = {
+          const emailUser = auth.currentUser.email?.split('@')[0] || userId.substring(0, 8);
+          setCurrentUser({
             id: userId,
-            username: uniqueUsername,
+            username: emailUser,
             email: auth.currentUser.email,
-            display_name: auth.currentUser.displayName || uniqueUsername,
-            avatar_url: auth.currentUser.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${uniqueUsername}`,
+            display_name: auth.currentUser.displayName || emailUser,
+            avatar_url: auth.currentUser.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${emailUser}`,
             created_at: new Date().toISOString()
-          };
-          syncProfileToSupabase(authFallback).catch(() => {});
-          cacheUserInDexie(authFallback).catch(() => {});
-          setCurrentUser(authFallback as User);
+          } as User);
         }
       }
     } catch (err) {
       console.error("Failed to fetch user profile:", err);
-      const savedUser = safeGetStoredUser();
-      if (savedUser) setCurrentUser(savedUser);
+      const saved = localStorage.getItem('next_media_user');
+      if (saved) setCurrentUser(JSON.parse(saved));
     } finally {
       setLoadingAuth(false);
     }
   };
+
+  if (loadingAuth) {
+    return (
+      <div className="min-h-screen bg-[#f0f2f5] dark:bg-[#000000] flex items-center justify-center">
+        <div className="flex flex-col items-center gap-4">
+          <div className="fast-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-[#1877F2]"></div>
+          <p className="text-gray-500 dark:text-gray-400 font-bold animate-pulse">Loading Next...</p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <AuthContext.Provider value={{ currentUser, setCurrentUser, logout }}>
@@ -1403,12 +1010,7 @@ const App: React.FC = () => {
         darkMode, toggleDarkMode, 
         desktopMode, toggleDesktopMode, 
         nextoEnabled, toggleNexto,
-        robotMode, setRobotMode,
         robotSize, setRobotSize,
-        robotBrightness, setRobotBrightness,
-        robotEmote, setRobotEmote,
-        robotEmoteEnabled, setRobotEmoteEnabled,
-        robotEmoteNonce, triggerRobotEmote,
         bottomBarSize, setBottomBarSize,
         iconColor, setIconColor,
         autoplayVideos, setAutoplayVideos,
@@ -1419,41 +1021,17 @@ const App: React.FC = () => {
         incognitoMode, setIncognitoMode,
         soundEffects, setSoundEffects,
         compactFeed, setCompactFeed,
-        showAllReels, setShowAllReels,
-        autoLoginOnReinstall, setAutoLoginOnReinstall,
-        textSize, setTextSize,
-        messageAlerts, setMessageAlerts,
-        mentionAlerts, setMentionAlerts
+        showAllReels, setShowAllReels
       }}>
-        {loadingAuth ? (
-          <div className="min-h-screen bg-[#f0f2f5] dark:bg-[#000000] flex items-center justify-center">
-            <div className="flex flex-col items-center gap-4">
-              <div className="relative flex items-center justify-center">
-                <div className="fast-spin rounded-full h-16 w-16 border-4 border-gray-200 dark:border-gray-800 border-t-[#1877F2]" />
-                <img
-                  src="/Next-AppLogo.jpg"
-                  alt="Next"
-                  className="absolute w-11 h-11 rounded-full object-cover shadow-sm"
-                />
-              </div>
-              <p className="text-gray-500 dark:text-gray-400 font-bold animate-pulse">Loading Next...</p>
-            </div>
-          </div>
-        ) : (
+        <ErrorBoundary>
           <BrowserRouter>
             <DeepLinkRouterGuard>
               <AppLayout />
+              {nextoEnabled && <NextoRobot />}
               <OTAUpdateBanner />
             </DeepLinkRouterGuard>
           </BrowserRouter>
-        )}
-        {nextoEnabled && !loadingAuth && robotBootReady && (
-          <RobotErrorBoundary>
-            <Suspense fallback={null}>
-              <NextoRobot />
-            </Suspense>
-          </RobotErrorBoundary>
-        )}
+        </ErrorBoundary>
       </ThemeContext.Provider>
     </AuthContext.Provider>
   );

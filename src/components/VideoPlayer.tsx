@@ -1,5 +1,5 @@
 import React, { useRef, useEffect, useState } from 'react';
-import { getPosterUrl, optimizeCloudinaryUrl } from '@/lib/utils';
+import { getPosterUrl } from '@/lib/utils';
 import { useTheme } from '@/contexts/AuthContext';
 
 interface VideoPlayerProps {
@@ -12,8 +12,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ src, className }) => {
   const [isPlaying, setIsPlaying] = useState(false);
   const { autoplayVideos, saveDataMode } = useTheme();
 
-  const optimizedSrc = optimizeCloudinaryUrl(src, { type: 'video', eco: saveDataMode });
-  const poster = optimizeCloudinaryUrl(getPosterUrl(src), { width: 720, type: 'image' });
+  const poster = getPosterUrl(src);
 
   useEffect(() => {
     const handleOtherVideoPlaying = (e: CustomEvent) => {
@@ -61,11 +60,11 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ src, className }) => {
     <div className={`relative w-full ${className}`}>
        <video
          ref={videoRef}
-         src={optimizedSrc}
+         src={src}
          poster={poster}
          controls
          playsInline
-         preload={saveDataMode || poster ? "none" : "metadata"}
+         preload={saveDataMode ? "none" : "metadata"}
          className="w-full max-h-[600px] rounded-lg bg-black object-contain"
          onPlay={() => setIsPlaying(true)}
          onPause={() => setIsPlaying(false)}

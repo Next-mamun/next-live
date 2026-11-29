@@ -6,25 +6,15 @@ import { Users, Settings, UserCircle, Home, MessageCircle, BookOpen, Tv, Camera 
 import { useAuth } from '@/contexts/AuthContext';
 import { ProfileAvatar } from '@/components/ProfileAvatar';
 import { VerifiedBadge } from './VerifiedBadge';
-import { useQueryClient } from '@tanstack/react-query';
-import { safeLocalSet } from '@/lib/safeStorage';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { db } from '../lib/firebase';
+import { collection, query, where, getDocs, limit } from 'firebase/firestore';
 
 const SidebarItem = React.memo<{ icon: React.ReactNode, label: string | React.ReactNode, to: string, badge?: number, onClick?: () => void }>(({ icon, label, to, badge, onClick }) => {
   const location = useLocation();
   const isActive = location.pathname === to;
-  const handlePreload = () => {
-    if (typeof window !== 'undefined' && (window as any).__preloadAppRoute) {
-      (window as any).__preloadAppRoute(to);
-    }
-  };
   return (
-    <Link 
-      onClick={onClick} 
-      onPointerDown={handlePreload}
-      onMouseEnter={handlePreload}
-      to={to} 
-      className={`flex items-center gap-3 p-3 rounded-lg transition-colors ${isActive ? 'bg-[#e7f3ff] dark:bg-gray-800 text-[#1877F2] dark:text-blue-400' : 'hover:bg-gray-200 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-300'}`}
-    >
+    <Link onClick={onClick} to={to} className={`flex items-center gap-3 p-3 rounded-lg transition-colors ${isActive ? 'bg-[#e7f3ff] dark:bg-gray-800 text-[#1877F2] dark:text-blue-400' : 'hover:bg-gray-200 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-300'}`}>
       <div className={`relative ${isActive ? 'text-[#1877F2]' : 'text-gray-500 dark:text-gray-400'}`}>
         {icon}
         {!!badge && badge > 0 && (
@@ -48,7 +38,6 @@ const Sidebar: React.FC = () => {
     if (!currentUser) return 0;
     const validMsgs = messages.filter(msg => {
       if (msg.is_read !== false) return false;
-      if (msg.receiver_id !== currentUser.id || msg.sender_id === currentUser.id) return false;
       if (msg.deleted_for_everyone || (msg.deleted_for || []).includes(currentUser.id)) return false;
       return true;
     });
@@ -67,7 +56,7 @@ const Sidebar: React.FC = () => {
             {currentUser?.is_verified && <VerifiedBadge />}
           </div>
         } 
-        to={`/profile/${currentUser?.username || currentUser?.id}`}
+        to={`/profile/${currentUser?.username}`}
       />
       <SidebarItem icon={<Home size={24} />} label="Home" to="/" />
       <SidebarItem icon={<Users size={24} />} label="Friends" to="/friends" />
@@ -77,7 +66,7 @@ const Sidebar: React.FC = () => {
         to="/messages" 
         badge={totalUnread} 
         onClick={() => {
-          safeLocalSet('inbox_cleared_at', Date.now().toString());
+          localStorage.setItem('inbox_cleared_at', Date.now().toString());
           queryClient.setQueryData(['totalUnread'], 0);
         }}
       />

@@ -10,7 +10,6 @@ import { useAuth, useTheme } from '@/contexts/AuthContext';
 import { VerifiedBadge } from '@/components/VerifiedBadge';
 import ZoomableImage from '@/components/ZoomableImage';
 import { ProfileAvatar } from '@/components/ProfileAvatar';
-import { AvatarWithStatusMenu } from '@/components/status/AvatarWithStatusMenu';
 import VideoPlayer from '@/components/VideoPlayer';
 import EmbedPlayer from '@/components/EmbedPlayer';
 import ConfirmDialog from '@/components/ConfirmDialog';
@@ -27,7 +26,7 @@ interface PostCardProps {
 
 const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCardProps) => {
   const { currentUser } = useAuth();
-  const { soundEffects, hapticFeedback, autoplayVideos, saveDataMode, compactFeed } = useTheme();
+  const { soundEffects, hapticFeedback, autoplayVideos, saveDataMode } = useTheme();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [comment, setComment] = useState('');
@@ -431,29 +430,20 @@ const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCar
     }
   };
 
-  const resolvedMediaUrl = post.media_url || post.image_url || post.video_url || '';
-  const resolvedMediaType = post.media_type || (post.image_url ? 'image' : (post.video_url ? 'video' : 'text'));
-
   return (
-    <div ref={cardRef} data-post-id={post.id} className="bg-white dark:bg-black rounded-xl shadow-sm border border-gray-200 dark:border-gray-800 overflow-hidden transition-all">
-      <div className={`${compactFeed ? 'px-3 py-2.5' : 'p-4'} flex justify-between items-center`}>
-        <div className="flex items-center gap-3">
-          <AvatarWithStatusMenu
-            userId={post.user_id}
-            avatarUrl={post.profiles?.avatar_url || post.profiles?.avatar}
-            displayName={post.profiles?.display_name || post.profiles?.name || 'User'}
-            avatarClassName="w-[40px] h-[40px] rounded-full object-cover border border-gray-200 dark:border-gray-800"
-            onNoStatusClick={() => navigate(`/profile/${post.profiles?.username || post.user_id || 'unknown'}`)}
-          />
-          <Link to={`/profile/${post.profiles?.username || post.user_id || 'unknown'}`} className="hover:opacity-80 transition-opacity">
+    <div ref={cardRef} data-post-id={post.id} style={{ contentVisibility: 'auto', containIntrinsicSize: '0 500px' }} className="bg-white dark:bg-black rounded-xl shadow-sm border border-gray-200 dark:border-gray-800 overflow-hidden transition-all">
+      <div className="p-4 flex justify-between items-center">
+        <Link to={`/profile/${post.profiles?.username || 'unknown'}`} className="flex gap-3 hover:opacity-80 transition-opacity">
+          <ProfileAvatar userId={post.user_id} defaultAvatar={post.profiles?.avatar_url || post.profiles?.avatar} name={post.profiles?.display_name || post.profiles?.name} className="w-[40px] h-[40px] rounded-full object-cover border border-gray-200 dark:border-gray-800" />
+          <div>
             <p className="font-bold text-[15px] text-gray-900 dark:text-white leading-tight flex items-center gap-2">
               {post.profiles?.display_name || post.profiles?.name || 'User'}
               {post.profiles?.is_verified && <VerifiedBadge />}
               {post.category && <span className="text-[10px] bg-orange-50 dark:bg-orange-900/20 text-orange-600 dark:text-orange-400 px-2 py-0.5 rounded-full border border-orange-100 dark:border-orange-800">{post.category}</span>}
             </p>
             <p className="text-[12px] text-gray-500 dark:text-gray-400 font-medium">{formatTime(post.created_at || new Date().toISOString(), { showYear: true })}</p>
-          </Link>
-        </div>
+          </div>
+        </Link>
         
         <div className="relative">
           <button onClick={() => setShowMenu(!showMenu)} className="p-2 text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-full transition-colors">
@@ -517,15 +507,15 @@ const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCar
         </div>
 
       </div>
-      <p className={`${compactFeed ? 'px-3 pb-2 text-[14px] leading-snug' : 'px-4 pb-3 text-[15px] leading-relaxed'} text-gray-800 dark:text-gray-200 font-medium`}>{post.content}</p>
-      {resolvedMediaUrl && (
+      <p className="px-4 pb-3 text-[15px] text-gray-800 dark:text-gray-200 leading-relaxed font-medium">{post.content}</p>
+      {post.media_url && (
         <div className="bg-black flex items-center justify-center">
-          {resolvedMediaUrl.includes('/embed/') || resolvedMediaUrl.includes('plugins/video.php') || resolvedMediaUrl.includes('youtube.com/watch') || resolvedMediaUrl.includes('youtu.be/') ? (
-            <EmbedPlayer src={resolvedMediaUrl} />
-          ) : resolvedMediaType === 'image' ? (
-            <ZoomableImage src={resolvedMediaUrl} className={`w-full ${compactFeed ? 'max-h-[340px]' : 'max-h-[600px]'} object-contain`} referrerPolicy="no-referrer" />
+          {post.media_url.includes('/embed/') || post.media_url.includes('plugins/video.php') ? (
+            <EmbedPlayer src={post.media_url} />
+          ) : post.media_type === 'image' ? (
+            <ZoomableImage src={post.media_url} className="w-full max-h-[600px] object-contain" referrerPolicy="no-referrer" />
           ) : (
-            <VideoPlayer src={resolvedMediaUrl} className={`w-full ${compactFeed ? 'max-h-[340px]' : 'max-h-[600px]'}`} />
+            <VideoPlayer src={post.media_url} className="w-full max-h-[600px]" />
           )}
         </div>
       )}
@@ -552,11 +542,11 @@ const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCar
           <div className="max-h-60 overflow-y-auto py-2 space-y-3 scrollbar-hide">
             {localComments.map((c: any, index: number) => (
               <div key={c.id || index} className="flex gap-2">
-                <Link to={`/profile/${c.profiles?.username || c.user_id || 'unknown'}`}>
+                <Link to={`/profile/${c.profiles?.username || 'unknown'}`}>
                   <ProfileAvatar userId={c.user_id} defaultAvatar={c.profiles?.avatar_url} name={c.profiles?.display_name} className="w-[32px] h-[32px] rounded-full object-cover border border-gray-200 dark:border-gray-800" />
                 </Link>
                 <div className="bg-white dark:bg-black px-3 py-2 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-800 flex-1">
-                  <Link to={`/profile/${c.profiles?.username || c.user_id || 'unknown'}`} className="font-bold text-[13px] text-gray-900 dark:text-white hover:underline flex items-center gap-1">
+                  <Link to={`/profile/${c.profiles?.username || 'unknown'}`} className="font-bold text-[13px] text-gray-900 dark:text-white hover:underline flex items-center gap-1">
                     {c.profiles?.display_name || 'User'}
                     {c.profiles?.is_verified && <VerifiedBadge size={12} />}
                   </Link>

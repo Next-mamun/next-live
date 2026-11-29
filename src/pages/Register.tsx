@@ -1,14 +1,12 @@
 
 import React, { useState } from 'react';
-import { Link, useNavigate, useLocation } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { User, Lock, Shield, UserCircle, Key } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { generateBio } from '../services/geminiService';
 import { auth, db } from '../lib/firebase';
 import { createUserWithEmailAndPassword, signInWithPopup, signInWithRedirect, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { syncProfileToSupabase, isUsernameTaken, ensureUniqueUsername, cacheUserInDexie } from '../lib/profileSync';
-import { normalizeAppRoute } from '@/lib/utils';
+import { doc, getDoc, setDoc, query, collection, where, getDocs } from 'firebase/firestore';
 
 const Register: React.FC = () => {
   const [formData, setFormData] = useState({
@@ -22,15 +20,12 @@ const Register: React.FC = () => {
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const { currentUser, setCurrentUser } = useAuth();
   const navigate = useNavigate();
-  const location = useLocation();
-  const searchParams = new URLSearchParams(location.search);
-  const returnUrl = normalizeAppRoute(searchParams.get('returnUrl') || '/');
 
   React.useEffect(() => {
     if (currentUser) {
-      navigate(returnUrl, { replace: true });
+      navigate('/');
     }
-  }, [currentUser, navigate, returnUrl]);
+  }, [currentUser, navigate]);
 
   const handleGoogleLogin = async () => {
     try {
@@ -51,15 +46,14 @@ const Register: React.FC = () => {
         const userDoc = await getDoc(doc(db, 'profiles', result.user.uid));
         if (!userDoc.exists()) {
           // Create new user profile
-          const emailBase = result.user.email?.split('@')[0] || result.user.uid.substring(0, 8);
-          const uniqueUsername = await ensureUniqueUsername(emailBase, result.user.uid);
-          const bio = await generateBio(uniqueUsername);
+          const emailUser = result.user.email?.split('@')[0] || result.user.uid.substring(0, 8);
+          const bio = await generateBio(emailUser);
           const newProfile = {
-             username: uniqueUsername,
-             display_name: result.user.displayName || uniqueUsername,
+             username: emailUser,
+             display_name: result.user.displayName || emailUser,
              email: result.user.email,
              bio: bio,
-             avatar_url: result.user.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${uniqueUsername}`,
+             avatar_url: result.user.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${emailUser}`,
              created_at: new Date().toISOString()
           };
           try {
@@ -67,34 +61,23 @@ const Register: React.FC = () => {
           } catch (e) {
             console.warn("Could not save profile to Firestore (quota?):", e);
           }
-          const fullProfile = { id: result.user.uid, ...newProfile };
-          await syncProfileToSupabase(fullProfile);
-          await cacheUserInDexie(fullProfile);
-          setCurrentUser(fullProfile as any);
+          setCurrentUser({ id: result.user.uid, ...newProfile } as any);
         } else {
-          const existingProfile = { id: userDoc.id, ...userDoc.data() };
-          await syncProfileToSupabase(existingProfile);
-          await cacheUserInDexie(existingProfile);
-          setCurrentUser(existingProfile as any);
+          setCurrentUser({ id: userDoc.id, ...userDoc.data() } as any);
         }
       } catch (dbError) {
         console.warn("Firestore error during Google login (quota exceeded?):", dbError);
-        const emailBase = result.user.email?.split('@')[0] || result.user.uid.substring(0, 8);
-        const uniqueUsername = await ensureUniqueUsername(emailBase, result.user.uid);
-        const fallbackProfile = { 
+        const emailUser = result.user.email?.split('@')[0] || result.user.uid.substring(0, 8);
+        setCurrentUser({ 
           id: result.user.uid, 
-          username: uniqueUsername, 
+          username: emailUser, 
           email: result.user.email, 
-          display_name: result.user.displayName || uniqueUsername,
-          avatar_url: result.user.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${uniqueUsername}`,
-          created_at: new Date().toISOString()
-        };
-        await syncProfileToSupabase(fallbackProfile);
-        await cacheUserInDexie(fallbackProfile);
-        setCurrentUser(fallbackProfile as any);
+          display_name: result.user.displayName || emailUser,
+          avatar_url: result.user.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${emailUser}`
+        } as any);
       }
       
-      navigate(returnUrl, { replace: true });
+      navigate('/');
     } catch (error: any) {
       if (error.code === 'auth/popup-blocked' || error.code === 'auth/popup-closed-by-user') {
         const provider = new GoogleAuthProvider();
@@ -119,24 +102,25 @@ const Register: React.FC = () => {
     }
 
     if (formData.password.length < 6) {
-      setError('Password must be at least 6 characters');
+      setError('Password must be at least 6 characters long');
       setLoading(false);
       return;
     }
 
     const usernameLower = formData.username.trim().toLowerCase();
-    if (!usernameLower || /\s/.test(usernameLower)) {
-      setError('Username cannot be empty or contain spaces');
-      setLoading(false);
-      return;
-    }
 
-    // Check for existing user across BOTH Supabase and Firestore
-    const taken = await isUsernameTaken(usernameLower);
-    if (taken) {
-      setError('Username already taken');
-      setLoading(false);
-      return;
+    // Check for existing user
+    let querySnapshot;
+    try {
+      const q = query(collection(db, 'profiles'), where('username', '==', usernameLower));
+      querySnapshot = await getDocs(q);
+      if (!querySnapshot.empty) {
+        setError('Username already taken');
+        setLoading(false);
+        return;
+      }
+    } catch (dbError) {
+      console.warn("Firestore lookup failed during registration (quota?):", dbError);
     }
 
     try {
@@ -149,7 +133,7 @@ const Register: React.FC = () => {
       const newProfile = {
           username: usernameLower,
           email: fakeEmail,
-          display_name: formData.lastName ? `${formData.firstName.trim()} ${formData.lastName.trim()}` : formData.firstName.trim(),
+          display_name: formData.lastName ? `${formData.firstName} ${formData.lastName}` : formData.firstName,
           bio: bio,
           avatar_url: `https://api.dicebear.com/7.x/avataaars/svg?seed=${usernameLower}`,
           created_at: new Date().toISOString()
@@ -160,18 +144,13 @@ const Register: React.FC = () => {
       } catch (dbError) {
         console.warn("Could not save profile to Firestore (quota?):", dbError);
       }
-
-      const fullProfile = { id: result.user.uid, ...newProfile };
-      await syncProfileToSupabase(fullProfile);
-      await cacheUserInDexie(fullProfile);
       
-      setCurrentUser(fullProfile as any);
+      setCurrentUser({ id: result.user.uid, ...newProfile } as any);
       
       try {
         const saved = localStorage.getItem('next_saved_accounts');
         let accounts = saved ? JSON.parse(saved) : [];
         if (!Array.isArray(accounts)) accounts = [];
-        accounts = accounts.map(({ password: _p, ...rest }: any) => rest);
         const newAcc = {
           id: result.user.uid,
           username: usernameLower,
@@ -190,7 +169,7 @@ const Register: React.FC = () => {
         console.error('Failed to save account to switcher:', e);
       }
       
-      navigate(returnUrl, { replace: true });
+      navigate('/');
     } catch (err: any) {
       if (err.code === 'auth/network-request-failed') {
         setError('Network error: Please check your internet connection and disable ad-blockers.');
@@ -289,7 +268,7 @@ const Register: React.FC = () => {
             {isGoogleLoading ? 'Connecting...' : 'Sign up with Google'}
           </button>
 
-          <Link to={returnUrl && returnUrl !== '/' ? `/login?returnUrl=${encodeURIComponent(returnUrl)}` : '/login'} className="text-gray-400 text-center mt-4 text-sm hover:text-white font-bold transition-colors">
+          <Link to="/login" className="text-gray-400 text-center mt-4 text-sm hover:text-white font-bold transition-colors">
             Already have an account? Log in
           </Link>
 

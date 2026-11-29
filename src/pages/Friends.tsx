@@ -1,36 +1,23 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { UserMinus, MessageSquare, Check, X, UserPlus, Search, Ban } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { UserMinus, MessageSquare, Check, X, UserPlus, Search, Users, Ban, UserCheck } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { db } from '../lib/firebase';
-import { collection, addDoc } from 'firebase/firestore';
-import { supabase } from '@/lib/supabase';
-import {
-  backfillPublicProfilesOnce,
-  fetchProfilesBatchSmart,
-  migrateUserFriendshipsOnce,
-  cacheUserInDexie,
-  fetchUserFriendshipsSmart,
-  sendFriendRequestSmart,
-  updateFriendshipStatusSmart,
-  deleteFriendshipSmart,
-  blockUserSmart,
-} from '@/lib/profileSync';
+import { collection, query, where, getDocs, updateDoc, doc, getDoc, deleteDoc, addDoc, onSnapshot, or, limit } from 'firebase/firestore';
 import { useNavigate } from 'react-router-dom';
 import { VerifiedBadge } from '@/components/VerifiedBadge';
 import { ProfileAvatar } from '@/components/ProfileAvatar';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { redis } from '@/lib/redis';
 import { triggerNotification } from '@/services/notificationService';
-import { localDB, LocalFriend } from '@/lib/dexie';
+import { localDB, getBase64Image, LocalFriend } from '@/lib/dexie';
+import { toast } from 'sonner';
 
 const Friends: React.FC = () => {
   const { currentUser } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState('');
-  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [activeTab, setActiveTab] = useState<'friends' | 'requests' | 'discover' | 'blocked'>('discover');
-  const [dexieSeedData, setDexieSeedData] = useState<{ requests: any[]; friends: any[]; discovery: any[]; blockedUsers: any[] } | undefined>(undefined);
 
   const [localPendingRequests, setLocalPendingRequests] = useState<Record<string, boolean>>({});
   const [localCancelledRequests, setLocalCancelledRequests] = useState<Record<string, boolean>>({});
@@ -38,145 +25,105 @@ const Friends: React.FC = () => {
   const [localDeletedRequests, setLocalDeletedRequests] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
-    const trimmed = searchQuery.trim();
-    if (!trimmed) {
-      setDebouncedSearch('');
-      return;
-    }
-    const timer = setTimeout(() => {
-      setDebouncedSearch(trimmed);
-    }, 220);
-    return () => clearTimeout(timer);
-  }, [searchQuery]);
+    if (!currentUser) return;
 
-  // Instant (<10ms) Dexie hydration so Friends page never flashes empty skeleton when cached
-  useEffect(() => {
-    if (!currentUser?.id) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const [cachedFriends, cachedUsers] = await Promise.all([
-          localDB.friends.toArray(),
-          localDB.users.limit(60).toArray()
-        ]);
-        if (cancelled || (cachedFriends.length === 0 && cachedUsers.length === 0)) return;
+    // Always attach the listener so new friends appear instantly.
+    const q = query(collection(db, 'friendships'), or(where('sender_id', '==', currentUser.id), where('receiver_id', '==', currentUser.id)));
+    const unsub = onSnapshot(q, (snapshot) => {
+      // Re-fetch in background to update Dexie and UI if changes occur
+      queryClient.invalidateQueries({ queryKey: ['friends'] });
+    }, (error) => {
+      console.warn("friendships onSnapshot error:", error);
+    });
 
-        const frsFallback = cachedFriends
-          .filter(f => f.status === 'accepted')
-          .map(f => ({ id: f.id, friendship_id: f.friendship_id, display_name: f.name, username: f.username, avatar_url: f.avatar }));
-        const reqsFallback = cachedFriends
-          .filter(f => f.status === 'pending' && !f.is_pending)
-          .map(f => ({ id: f.id, friendship_id: f.friendship_id, display_name: f.name, username: f.username, avatar_url: f.avatar }));
-        const blksFallback = cachedFriends
-          .filter(f => f.status === 'blocked')
-          .map(f => ({ id: f.id, friendship_id: f.friendship_id, display_name: f.name, username: f.username, avatar_url: f.avatar }));
-        const relatedSet = new Set([currentUser.id, ...cachedFriends.map(f => f.id)]);
-        const pendingSent = cachedFriends
-          .filter(f => f.status === 'pending' && f.is_pending)
-          .map(f => ({ id: f.id, friendship_id: f.friendship_id, display_name: f.name, username: f.username, avatar_url: f.avatar, is_pending: true }));
-        const discFallback = [
-          ...pendingSent,
-          ...cachedUsers
-            .filter((u: any) => u.id && !u.is_group && !String(u.id).startsWith('group_') && !relatedSet.has(u.id))
-            .map((u: any) => ({ id: u.id, display_name: u.display_name || u.name, username: u.username, avatar_url: u.avatar_url || u.avatar, is_verified: u.is_verified }))
-        ];
-
-        if (!cancelled) {
-          setDexieSeedData({ requests: reqsFallback, friends: frsFallback, blockedUsers: blksFallback, discovery: discFallback });
-        }
-      } catch (_) {}
-    })();
-    return () => { cancelled = true; };
-  }, [currentUser?.id]);
-
-  useEffect(() => {
-    if (!currentUser?.id) return;
-
-    Promise.all([
-      backfillPublicProfilesOnce(),
-      migrateUserFriendshipsOnce(currentUser.id)
-    ])
-      .then(([profChanged, relChanged]) => {
-        if (profChanged || relChanged) {
-          queryClient.invalidateQueries({ queryKey: ['friends'] });
-        }
-      })
-      .catch(() => {});
-
-    const channel = supabase
-      .channel(`friends-realtime-${currentUser.id}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'friendships' },
-        (payload: any) => {
-          const row = payload.new || payload.old;
-          if (
-            !row ||
-            !row.sender_id ||
-            row.sender_id === currentUser.id ||
-            row.receiver_id === currentUser.id
-          ) {
-            queryClient.invalidateQueries({ queryKey: ['friends'] });
-            queryClient.invalidateQueries({ queryKey: ['blockedUsers'] });
-            queryClient.invalidateQueries({ queryKey: ['friendsCount'] });
-          }
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [currentUser?.id, queryClient]);
+    return () => unsub();
+  }, [currentUser, queryClient]);
 
   const { data: friendsData, isLoading: loading } = useQuery({
-    queryKey: ['friends', currentUser?.id],
+    queryKey: ['friends', searchQuery],
     queryFn: async () => {
-      if (!currentUser?.id) return { requests: [], friends: [], discovery: [], blockedUsers: [], relatedIds: [currentUser?.id].filter(Boolean) };
+      if (!currentUser?.id) return { requests: [], friends: [], discovery: [], blockedUsers: [] };
 
-      const cacheKey = `friends_cache_${currentUser.id}`;
+      const cacheKey = `friends_cache_${currentUser.id}_${searchQuery.trim()}`;
 
-      // Fetch friendships & lightweight discover profiles in parallel (never select('*') or 150 rows sequentially)
-      const [relRes, profRes] = await Promise.all([
-        fetchUserFriendshipsSmart(currentUser.id),
-        supabase
-          .from('profiles')
-          .select('id,display_name,username,avatar_url,is_verified,is_group,created_at')
-          .neq('id', currentUser.id)
-          .order('created_at', { ascending: false })
-          .limit(60)
-      ]);
-
-      const { rows: allRel, error: relErr } = relRes;
-      const { data: profData, error: profErr } = profRes;
-
-      if (relErr) console.warn('Friendships query error:', relErr.message || relErr);
-      if (profErr) console.warn('Supabase profiles query error:', profErr.message);
-
-      if (relErr && profErr && dexieSeedData) {
-        return dexieSeedData;
+      let allRel: any[] = [];
+      let profSnapDocs: any[] = [];
+      try {
+        const qRel = query(
+          collection(db, 'friendships'),
+          or(where('sender_id', '==', currentUser.id), where('receiver_id', '==', currentUser.id))
+        );
+        const qProf = query(collection(db, 'profiles'), limit(100));
+        const [relSnap, profSnap] = await Promise.all([getDocs(qRel), getDocs(qProf)]);
+        allRel = relSnap.docs.map(d => ({ id: d.id, ...d.data() }) as any);
+        profSnapDocs = profSnap.docs;
+      } catch (fetchErr) {
+        console.warn("Firestore friends fetch failed, falling back to Dexie cache:", fetchErr);
+        const localFriends = await localDB.friends.toArray().catch(() => []);
+        return {
+          requests: localFriends.filter(f => f.status === 'pending' && !f.is_pending),
+          friends: localFriends.filter(f => f.status === 'accepted'),
+          blockedUsers: localFriends.filter(f => f.status === 'blocked'),
+          discovery: []
+        };
       }
 
-      const allProf = (profData || [])
-        .filter((p: any) => !p.is_group && !String(p.id).startsWith('group_'));
+      const allProfTemp = profSnapDocs.map(d => ({ id: d.id, ...d.data() }) as any).filter(p => p.id !== currentUser.id && !p.is_group);
+      
+      allProfTemp.sort((a, b) => {
+        let timeA = 0; let timeB = 0;
+        if (a.created_at) timeA = typeof a.created_at.toDate === 'function' ? a.created_at.toDate().getTime() : new Date(a.created_at).getTime();
+        if (b.created_at) timeB = typeof b.created_at.toDate === 'function' ? b.created_at.toDate().getTime() : new Date(b.created_at).getTime();
+        return timeB - timeA;
+      });
+
+      let allProf = allProfTemp;
+      if (searchQuery.trim()) {
+         const sq = searchQuery.toLowerCase();
+         allProf = allProfTemp.filter(p => 
+            p.display_name?.toLowerCase().includes(sq) || p.username?.toLowerCase().includes(sq)
+         );
+      }
 
       const profMap = new Map(allProf.map((p: any) => [p.id, p]));
-
+      
       const missingProfIds = allRel
-        .map(rel => (rel.sender_id === currentUser.id ? rel.receiver_id : rel.sender_id))
-        .filter(id => id && !profMap.has(id));
+        .map(rel => rel.sender_id === currentUser.id ? rel.receiver_id : rel.sender_id)
+        .filter(id => !profMap.has(id));
 
       if (missingProfIds.length > 0) {
-        const fetchedMap = await fetchProfilesBatchSmart(missingProfIds);
-        fetchedMap.forEach((p, id) => profMap.set(id, p));
+        // 2. Friends Center Batching: Stop querying profiles individually inside loops.
+        // Use batched array queries (e.g., Firestore where('id', 'in', batchOfIds))
+        const missingProfs = [];
+        for (let i = 0; i < missingProfIds.length; i += 30) {
+           const batch = missingProfIds.slice(i, i + 30);
+           const batchQ = query(collection(db, 'profiles'), where('__name__', 'in', batch));
+           const batchSnap = await getDocs(batchQ);
+           batchSnap.docs.forEach(d => {
+             const pData = { id: d.id, ...d.data() } as any;
+             missingProfs.push(pData);
+             localDB.users.put({
+               id: d.id,
+               name: pData.display_name || pData.name,
+               display_name: pData.display_name || pData.name,
+               username: pData.username || '',
+               avatar: pData.avatar_url || pData.avatar || '',
+               avatar_url: pData.avatar_url || pData.avatar || '',
+               is_verified: !!pData.is_verified
+             }).catch(() => {});
+           });
+        }
+        
+        missingProfs.forEach((p: any) => profMap.set(p.id, p));
       }
 
       const reqs: any[] = [];
       const frs: any[] = [];
       const blks: any[] = [];
       const disc: any[] = [];
-
+      
       const relatedIds = new Set<string>([currentUser.id]);
+
       const dexieUpdates: LocalFriend[] = [];
 
       allRel.forEach(rel => {
@@ -185,8 +132,8 @@ const Friends: React.FC = () => {
         if (!otherProf) return;
 
         relatedIds.add(otherId);
-
-        dexieUpdates.push({
+        
+        const localFriend: LocalFriend = {
           id: otherProf.id,
           friendship_id: rel.id,
           name: otherProf.display_name || '',
@@ -194,7 +141,8 @@ const Friends: React.FC = () => {
           avatar: otherProf.avatar_url || '',
           status: rel.status,
           is_pending: rel.status === 'pending' && rel.sender_id === currentUser.id
-        });
+        };
+        dexieUpdates.push(localFriend);
 
         if (rel.status === 'accepted') {
           frs.push({ ...otherProf, friendship_id: rel.id });
@@ -205,9 +153,7 @@ const Friends: React.FC = () => {
             disc.push({ ...otherProf, friendship_id: rel.id, is_pending: true });
           }
         } else if (rel.status === 'blocked') {
-          if (rel.sender_id === currentUser.id) {
-            blks.push({ ...otherProf, friendship_id: rel.id });
-          }
+          blks.push({ ...otherProf, friendship_id: rel.id });
         }
       });
 
@@ -217,157 +163,122 @@ const Friends: React.FC = () => {
         }
       });
 
+      const filterList = (list: any[]) => {
+        if (!searchQuery.trim()) return list;
+        const q = searchQuery.toLowerCase();
+        return list.filter(p => {
+          const target = p.profiles || p;
+          const name = (target.display_name || '').toLowerCase();
+          const user = (target.username || '').toLowerCase();
+          return name.includes(q) || user.includes(q);
+        });
+      };
+
       const uniqueById = (list: any[]) => {
         const map = new Map();
         list.forEach(item => {
-          if (!map.has(item.id)) map.set(item.id, item);
+          const id = item.id;
+          if (!map.has(id)) map.set(id, item);
         });
         return Array.from(map.values());
       };
 
       const result = {
-        requests: uniqueById(reqs),
-        friends: uniqueById(frs),
-        blockedUsers: uniqueById(blks),
-        discovery: uniqueById(disc),
-        relatedIds: Array.from(relatedIds)
+        requests: uniqueById(filterList(reqs)),
+        friends: uniqueById(filterList(frs)),
+        blockedUsers: uniqueById(filterList(blks)),
+        discovery: uniqueById(filterList(disc))
       };
 
-      // Persist Dexie & Redis strictly in background so UI paints in 0ms without blocking on avatar conversions
-      setTimeout(() => {
+      // Sync Dexie friends table cleanly when unfiltered
+      if (!searchQuery.trim()) {
         try {
-          allProf.slice(0, 40).forEach((p: any) => cacheUserInDexie(p));
-          if (!relErr) {
-            localDB.friends.clear()
-              .then(() => {
-                if (dexieUpdates.length > 0) {
-                  return localDB.friends.bulkPut(dexieUpdates).then(() => undefined);
-                }
-                return undefined;
-              })
-              .catch(() => {});
+          await localDB.friends.clear();
+          if (dexieUpdates.length > 0) {
+            await localDB.friends.bulkPut(dexieUpdates);
           }
-          redis.setex(cacheKey, 60, JSON.stringify(result)).catch(() => {});
-        } catch (_) {}
-      }, 40);
+        } catch (err) {
+          console.error("Dexie save error:", err);
+        }
+      }
+
+      try {
+        await redis.setex(cacheKey, 10, JSON.stringify(result));
+      } catch (e) {
+        console.warn('Redis write failed for friends cache', e);
+      }
 
       return result;
     },
-    placeholderData: dexieSeedData,
-    staleTime: 60 * 1000,
+    staleTime: 10 * 1000,
     gcTime: Infinity,
   });
 
-  // Lightweight debounced remote search ONLY when user types >= 2 chars (never blocks keystrokes or re-fetches friendships)
-  const { data: remoteSearchResults = [], isFetching: isSearchingRemote } = useQuery({
-    queryKey: ['friends-remote-search', currentUser?.id, debouncedSearch],
-    enabled: Boolean(currentUser?.id && debouncedSearch.length >= 2),
-    queryFn: async () => {
-      if (!currentUser?.id || !debouncedSearch) return [];
-      const sq = debouncedSearch.replace(/[%_,()]/g, '').trim();
-      if (!sq) return [];
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('id,display_name,username,avatar_url,is_verified,is_group')
-        .neq('id', currentUser.id)
-        .or(`display_name.ilike.%${sq}%,username.ilike.%${sq}%`)
-        .limit(30);
-      if (error) return [];
-      return (data || []).filter((p: any) => !p.is_group && !String(p.id).startsWith('group_'));
-    },
-    staleTime: 30 * 1000,
-  });
+  const { requests = [], friends = [], discovery = [], blockedUsers = [] } = friendsData || {};
 
-  const baseData = friendsData || dexieSeedData || { requests: [], friends: [], discovery: [], blockedUsers: [] };
-  const { requests = [], friends = [], discovery = [], blockedUsers = [] } = baseData;
+  const displayedRequests = requests.filter((r: any) => !localAcceptedRequests[r.friendship_id] && !localDeletedRequests[r.friendship_id]);
+  
+  const acceptedFriends = requests
+    .filter((r: any) => localAcceptedRequests[r.friendship_id])
+    .map((r: any) => ({
+      id: r.id,
+      display_name: r.profiles?.display_name || r.display_name,
+      username: r.profiles?.username || r.username,
+      avatar_url: r.profiles?.avatar_url || r.avatar_url,
+      is_verified: r.profiles?.is_verified || r.is_verified,
+      friendship_id: r.friendship_id
+    }));
+  
+  const displayedFriends = [...friends, ...acceptedFriends].filter((f: any) => !localDeletedRequests[f.friendship_id]);
 
-  const filterBySearch = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return (list: any[]) => {
-      if (!q) return list;
-      return list.filter((p) => {
-        const target = p.profiles || p;
-        const name = (target.display_name || '').toLowerCase();
-        const user = (target.username || '').toLowerCase();
-        return name.includes(q) || user.includes(q);
-      });
-    };
-  }, [searchQuery]);
-
-  const displayedRequests = useMemo(
-    () => filterBySearch(requests.filter((r: any) => !localAcceptedRequests[r.friendship_id] && !localDeletedRequests[r.friendship_id])),
-    [filterBySearch, requests, localAcceptedRequests, localDeletedRequests]
-  );
-
-  const acceptedFriends = useMemo(
-    () => requests
-      .filter((r: any) => localAcceptedRequests[r.friendship_id])
-      .map((r: any) => ({
-        id: r.id,
-        display_name: r.profiles?.display_name || r.display_name,
-        username: r.profiles?.username || r.username,
-        avatar_url: r.profiles?.avatar_url || r.avatar_url,
-        is_verified: r.profiles?.is_verified || r.is_verified,
-        friendship_id: r.friendship_id
-      })),
-    [requests, localAcceptedRequests]
-  );
-
-  const displayedFriends = useMemo(
-    () => filterBySearch([...friends, ...acceptedFriends].filter((f: any) => !localDeletedRequests[f.friendship_id])),
-    [filterBySearch, friends, acceptedFriends, localDeletedRequests]
-  );
-
-  const displayedBlocked = useMemo(
-    () => filterBySearch(blockedUsers),
-    [filterBySearch, blockedUsers]
-  );
-
-  const displayedDiscovery = useMemo(() => {
-    const existingIds = new Set<string>([
-      ...friends.map((f: any) => f.id),
-      ...requests.map((r: any) => r.id),
-      ...blockedUsers.map((b: any) => b.id),
-      ...discovery.map((d: any) => d.id),
-    ]);
-
-    const extraRemote = (remoteSearchResults || []).filter((p: any) => p?.id && !existingIds.has(p.id));
-    const combined = extraRemote.length > 0 ? [...discovery, ...extraRemote] : discovery;
-
-    return filterBySearch(combined)
-      .map((p: any) => {
-        let isPending = p.is_pending;
-        if (localPendingRequests[p.id]) isPending = true;
-        if (localCancelledRequests[p.id]) isPending = false;
-        return { ...p, is_pending: isPending };
-      })
-      .filter((p: any) => !localDeletedRequests[p.friendship_id || p.id]);
-  }, [friends, requests, blockedUsers, discovery, remoteSearchResults, filterBySearch, localPendingRequests, localCancelledRequests, localDeletedRequests]);
+  const displayedDiscovery = discovery
+    .map((p: any) => {
+      let isPending = p.is_pending;
+      if (localPendingRequests[p.id]) isPending = true;
+      if (localCancelledRequests[p.id]) isPending = false;
+      return { ...p, is_pending: isPending };
+    })
+    .filter((p: any) => !localDeletedRequests[p.friendship_id || p.id]);
 
   const handleStatus = async (id: string, status: 'accepted' | 'delete' | 'blocked') => {
+    // Optimistic Local Delete for instant UI update
     if (status === 'delete') {
       try {
         await localDB.friends.where('friendship_id').equals(id).delete();
       } catch (e) {
-        console.warn('Failed to delete from localDB', e);
+        console.warn("Failed to delete from localDB", e);
       }
       setLocalDeletedRequests(prev => ({ ...prev, [id]: true }));
+      // Attempt P2P Cascade Delete if possible (via global DataChannel if available)
       if ((window as any).cinemaPeers) {
         Object.values((window as any).cinemaPeers).forEach((peer: any) => {
-          if (peer?.open) peer.send({ type: 'DELETE_SYNC', id });
+          if (peer?.open) peer.send({ type: "DELETE_SYNC", id });
         });
       }
       if ((window as any).meetPeers) {
         Object.values((window as any).meetPeers).forEach((peer: any) => {
-          if (peer?.open) peer.send({ type: 'DELETE_SYNC', id });
+          if (peer?.open) peer.send({ type: "DELETE_SYNC", id });
         });
       }
     } else if (status === 'accepted') {
       setLocalAcceptedRequests(prev => ({ ...prev, [id]: true }));
+      const reqToAccept = requests.find((r: any) => r.friendship_id === id);
+      if (reqToAccept) {
+        localDB.friends.put({
+          id: reqToAccept.id,
+          friendship_id: id,
+          name: reqToAccept.display_name || reqToAccept.name || 'Friend',
+          username: reqToAccept.username || '',
+          avatar: reqToAccept.avatar_url || reqToAccept.avatar || '',
+          status: 'accepted',
+          is_pending: false
+        }).catch(() => {});
+      }
     }
 
-    const previousData = queryClient.getQueryData(['friends', currentUser?.id]);
-    queryClient.setQueryData(['friends', currentUser?.id], (old: any) => {
+    // Query Client optimistic Update as backup
+    const previousData = queryClient.getQueryData(['friends', searchQuery]);
+    queryClient.setQueryData(['friends', searchQuery], (old: any) => {
       if (!old) return old;
       if (status === 'delete') {
         return {
@@ -382,7 +293,7 @@ const Friends: React.FC = () => {
         return {
           ...old,
           requests: old.requests.filter((r: any) => r.friendship_id !== id),
-          friends: [...old.friends, { ...acceptedReq, friendship_id: id }]
+          friends: [...old.friends.filter((f: any) => f.id !== acceptedReq.id), { ...acceptedReq, friendship_id: id, status: 'accepted' }]
         };
       }
       return old;
@@ -390,96 +301,110 @@ const Friends: React.FC = () => {
 
     try {
       if (status === 'delete') {
-        await deleteFriendshipSmart(id);
+          // Realtime Database Deletion from Firestore
+          await deleteDoc(doc(db, 'friendships', id));
       } else {
-        const friendship = await updateFriendshipStatusSmart(id, status);
+          await updateDoc(doc(db, 'friendships', id), { status });
+          
+          if (status === 'accepted') {
+            const docSnap = await getDoc(doc(db, 'friendships', id));
+            if (docSnap.exists()) {
+              const friendship = docSnap.data();
+              const otherId = friendship.sender_id === currentUser?.id ? friendship.receiver_id : friendship.sender_id;
+              const senderName = currentUser?.display_name || currentUser?.username || 'Someone';
+              const usernameTag = currentUser?.username ? ` (@${currentUser.username})` : '';
 
-        if (status === 'accepted' && friendship) {
-          const otherId = friendship.sender_id === currentUser?.id ? friendship.receiver_id : friendship.sender_id;
-          const senderName = currentUser?.display_name || currentUser?.username || 'Someone';
-          const usernameTag = currentUser?.username ? ` (@${currentUser.username})` : '';
+              try {
+                const otherDoc = await getDoc(doc(db, 'profiles', otherId));
+                if (otherDoc.exists()) {
+                  const p = otherDoc.data();
+                  await localDB.friends.put({
+                    id: otherId,
+                    friendship_id: id,
+                    name: p.display_name || p.name || 'Friend',
+                    username: p.username || '',
+                    avatar: p.avatar_url || p.avatar || '',
+                    status: 'accepted',
+                    is_pending: false
+                  });
+                  await localDB.users.put({
+                    id: otherId,
+                    display_name: p.display_name || p.name || 'Friend',
+                    name: p.display_name || p.name || 'Friend',
+                    username: p.username || '',
+                    avatar_url: p.avatar_url || p.avatar || ''
+                  });
+                }
+              } catch (_) {}
 
-          await addDoc(collection(db, 'notifications'), {
-            user_id: otherId,
-            sender_id: currentUser?.id,
-            sender_name: senderName,
-            sender_username: currentUser?.username || '',
-            sender_avatar: currentUser?.avatar_url || '',
-            type: 'friend_accept',
-            is_read: false,
-            created_at: new Date().toISOString()
-          });
+              await addDoc(collection(db, 'notifications'), {
+                user_id: otherId,
+                sender_id: currentUser?.id,
+                sender_name: senderName,
+                sender_username: currentUser?.username || '',
+                sender_avatar: currentUser?.avatar_url || '',
+                type: 'friend_accept',
+                is_read: false,
+                created_at: new Date().toISOString()
+              });
+              
+              triggerNotification(
+                otherId,
+                `${senderName}${usernameTag}`,
+                'accepted your friend request!',
+                {
+                  type: 'friend_accept',
+                  sender_id: currentUser?.id,
+                  sender_name: senderName,
+                  sender_username: currentUser?.username || '',
+                  sender_avatar: currentUser?.avatar_url || '',
+                  url: '/friends'
+                }
+              );
 
-          triggerNotification(
-            otherId,
-            `${senderName}${usernameTag}`,
-            'accepted your friend request!',
-            {
-              type: 'friend_accept',
-              sender_id: currentUser?.id,
-              sender_name: senderName,
-              sender_username: currentUser?.username || '',
-              sender_avatar: currentUser?.avatar_url || '',
-              url: '/friends'
+              queryClient.invalidateQueries({ queryKey: ['notifications', otherId] });
             }
-          );
-
-          queryClient.invalidateQueries({ queryKey: ['notifications', otherId] });
-        }
+          }
       }
-      queryClient.invalidateQueries({ queryKey: ['friends'] });
-      queryClient.invalidateQueries({ queryKey: ['friendsCount'] });
     } catch (err) {
-      console.error('Error updating status:', err);
+      console.error("Error updating status:", err);
+      // Revert states
       if (status === 'accepted') {
         setLocalAcceptedRequests(prev => ({ ...prev, [id]: false }));
+        localDB.friends.where('friendship_id').equals(id).modify({ status: 'pending', is_pending: true }).catch(() => {});
       } else if (status === 'delete') {
         setLocalDeletedRequests(prev => ({ ...prev, [id]: false }));
       }
-      queryClient.setQueryData(['friends', currentUser?.id], previousData);
+      queryClient.setQueryData(['friends', searchQuery], previousData);
+      toast.error('Failed to update friend status. Please check your connection and try again.');
     }
   };
 
   const sendRequest = async (targetId: string) => {
-    if (!currentUser?.id) return;
+    // Local state optimistic update for instant rendering
     setLocalPendingRequests(prev => ({ ...prev, [targetId]: true }));
     setLocalCancelledRequests(prev => ({ ...prev, [targetId]: false }));
 
-    const tempId = 'temp-' + Date.now();
-    const previousData = queryClient.getQueryData(['friends', currentUser.id]);
-    queryClient.setQueryData(['friends', currentUser.id], (old: any) => {
+    // Query Client optimistic Update as backup
+    const previousData = queryClient.getQueryData(['friends', searchQuery]);
+    queryClient.setQueryData(['friends', searchQuery], (old: any) => {
       if (!old) return old;
       const targetUser = old.discovery.find((u: any) => u.id === targetId);
       if (!targetUser) return old;
       return {
         ...old,
-        discovery: old.discovery.map((u: any) =>
-          u.id === targetId ? { ...u, is_pending: true, friendship_id: tempId } : u
-        )
+        discovery: old.discovery.map((u: any) => u.id === targetId ? { ...u, is_pending: true, friendship_id: 'temp-' + Date.now() } : u)
       };
     });
 
     try {
-      const inserted = await sendFriendRequestSmart(currentUser.id, targetId);
-
-      if (inserted?.id) {
-        queryClient.setQueryData(['friends', currentUser.id], (old: any) => {
-          if (!old) return old;
-          return {
-            ...old,
-            discovery: old.discovery.map((u: any) =>
-              u.id === targetId ? { ...u, is_pending: true, friendship_id: inserted.id } : u
-            )
-          };
-        });
-      }
-
+      await addDoc(collection(db, 'friendships'), { sender_id: currentUser?.id, receiver_id: targetId, status: 'pending' });
       const senderName = currentUser?.display_name || currentUser?.username || 'Someone';
       const usernameTag = currentUser?.username ? ` (@${currentUser.username})` : '';
 
       await addDoc(collection(db, 'notifications'), {
         user_id: targetId,
-        sender_id: currentUser.id,
+        sender_id: currentUser?.id,
         sender_name: senderName,
         sender_username: currentUser?.username || '',
         sender_avatar: currentUser?.avatar_url || '',
@@ -494,7 +419,7 @@ const Friends: React.FC = () => {
         'sent you a friend request!',
         {
           type: 'friend_request',
-          sender_id: currentUser.id,
+          sender_id: currentUser?.id,
           sender_name: senderName,
           sender_username: currentUser?.username || '',
           sender_avatar: currentUser?.avatar_url || '',
@@ -503,69 +428,71 @@ const Friends: React.FC = () => {
       );
 
       queryClient.invalidateQueries({ queryKey: ['notifications', targetId] });
-      queryClient.invalidateQueries({ queryKey: ['friends'] });
     } catch (err) {
-      console.error('Error sending request:', err);
+      console.error("Error sending request:", err);
+      // Revert states
       setLocalPendingRequests(prev => ({ ...prev, [targetId]: false }));
-      queryClient.setQueryData(['friends', currentUser.id], previousData);
+      queryClient.setQueryData(['friends', searchQuery], previousData);
+      toast.error('Could not send friend request. Please try again.');
     }
   };
 
-  const cancelRequest = async (friendshipId: string, targetUserId?: string) => {
-    const targetInDiscovery = discovery.find((u: any) =>
-      (friendshipId && u.friendship_id === friendshipId) || (targetUserId && u.id === targetUserId)
-    );
-    const resolvedTargetId = targetUserId || targetInDiscovery?.id;
-
-    if (resolvedTargetId) {
-      setLocalPendingRequests(prev => ({ ...prev, [resolvedTargetId]: false }));
-      setLocalCancelledRequests(prev => ({ ...prev, [resolvedTargetId]: true }));
+  const cancelRequest = async (friendshipId: string) => {
+    // Local state optimistic update for instant rendering
+    // Find the profile ID from discovery or requests
+    const targetInDiscovery = discovery.find((u: any) => u.friendship_id === friendshipId);
+    if (targetInDiscovery) {
+      setLocalPendingRequests(prev => ({ ...prev, [targetInDiscovery.id]: false }));
+      setLocalCancelledRequests(prev => ({ ...prev, [targetInDiscovery.id]: true }));
     }
 
-    queryClient.setQueryData(['friends', currentUser?.id], (old: any) => {
+    const previousData = queryClient.getQueryData(['friends', searchQuery]);
+    queryClient.setQueryData(['friends', searchQuery], (old: any) => {
       if (!old) return old;
       return {
         ...old,
-        discovery: old.discovery.map((u: any) =>
-          (u.friendship_id === friendshipId || (resolvedTargetId && u.id === resolvedTargetId))
-            ? { ...u, is_pending: false, friendship_id: null }
-            : u
-        ),
+        discovery: old.discovery.map((u: any) => u.friendship_id === friendshipId ? { ...u, is_pending: false, friendship_id: null } : u),
         requests: old.requests.filter((u: any) => u.friendship_id !== friendshipId)
       };
     });
-
     try {
-      await deleteFriendshipSmart(friendshipId, currentUser?.id, resolvedTargetId);
-      queryClient.invalidateQueries({ queryKey: ['friends'] });
-    } catch (e) {
-      if (resolvedTargetId) {
-        setLocalPendingRequests(prev => ({ ...prev, [resolvedTargetId]: true }));
-        setLocalCancelledRequests(prev => ({ ...prev, [resolvedTargetId]: false }));
+        await deleteDoc(doc(db, 'friendships', friendshipId));
+    } catch(e) {
+      console.error("Error cancelling request:", e);
+      if (targetInDiscovery) {
+        setLocalPendingRequests(prev => ({ ...prev, [targetInDiscovery.id]: true }));
+        setLocalCancelledRequests(prev => ({ ...prev, [targetInDiscovery.id]: false }));
       }
+      queryClient.setQueryData(['friends', searchQuery], previousData);
+      toast.error('Could not cancel friend request. Please try again.');
     }
   };
 
   const blockUser = async (targetId: string, friendshipId?: string) => {
-    if (!currentUser?.id) return;
     try {
-      await blockUserSmart(currentUser.id, targetId, friendshipId);
-      queryClient.invalidateQueries({ queryKey: ['friends'] });
-      queryClient.invalidateQueries({ queryKey: ['blockedUsers'] });
-    } catch (e) {
-      console.error('Error blocking user:', e);
+        if (friendshipId) {
+            await updateDoc(doc(db, 'friendships', friendshipId), { status: 'blocked', sender_id: currentUser?.id, receiver_id: targetId });
+        } else {
+            await addDoc(collection(db, 'friendships'), { sender_id: currentUser?.id, receiver_id: targetId, status: 'blocked' });
+        }
+        toast.success('User blocked');
+        // invalidated by onSnapshot
+    } catch(e) {
+        console.error("Error blocking user:", e);
+        toast.error('Failed to block user. Please try again.');
     }
   };
 
   const unblockUser = async (friendshipId: string) => {
-    try {
-      await deleteFriendshipSmart(friendshipId);
-      queryClient.invalidateQueries({ queryKey: ['friends'] });
-      queryClient.invalidateQueries({ queryKey: ['blockedUsers'] });
-    } catch (e) {
-      console.error('Error unblocking user:', e);
-    }
-  };
+      try {
+          await deleteDoc(doc(db, 'friendships', friendshipId));
+          toast.success('User unblocked');
+          // invalidated by onSnapshot
+      } catch(e) {
+          console.error("Error unblocking user:", e);
+          toast.error('Failed to unblock user. Please try again.');
+      }
+  }
 
   return (
     <div className="max-w-[1000px] mx-auto py-8 px-4 pb-24">
@@ -600,7 +527,7 @@ const Friends: React.FC = () => {
         </button>
       </div>
 
-      {loading && !friendsData && !dexieSeedData ? (
+      {loading && !friendsData ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             {[...Array(8)].map((_, i) => (
               <div key={i} className="bg-white dark:bg-black border border-gray-100 dark:border-gray-800 rounded-2xl p-4 flex flex-col items-center text-center animate-pulse">
@@ -619,7 +546,7 @@ const Friends: React.FC = () => {
                         <div className="col-span-full text-center py-20 text-gray-400 font-medium">No pending friend requests.</div>
                     ) : displayedRequests.map((r: any) => (
                     <div key={r.id} className="bg-white dark:bg-black border border-gray-100 dark:border-gray-800 rounded-2xl shadow-sm p-5 flex flex-col items-center transition-all hover:shadow-md">
-                        <div onClick={() => navigate(`/profile/${r.profiles?.username || r.username || r.id}`)} className="cursor-pointer">
+                        <div onClick={() => navigate(`/profile/${r.profiles?.username || r.username}`)} className="cursor-pointer">
                             <ProfileAvatar userId={r.profiles?.id || r.id || ''} defaultAvatar={r.profiles?.avatar_url || r.avatar_url || undefined} name={r.profiles?.display_name || r.display_name || r.profiles?.username || r.username || 'User'} className="w-24 h-24 rounded-full object-cover shadow-lg border-2 border-white dark:border-gray-700 mb-4" />
                         </div>
                         <p className="font-bold text-gray-900 dark:text-white text-lg mb-4 flex items-center gap-1">
@@ -638,12 +565,10 @@ const Friends: React.FC = () => {
             {activeTab === 'discover' && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 animate-in fade-in duration-300">
                     {displayedDiscovery.length === 0 ? (
-                        <div className="col-span-full text-center py-20 text-gray-400 font-medium">
-                          {isSearchingRemote ? 'Searching users...' : 'No new users found. Try searching!'}
-                        </div>
+                        <div className="col-span-full text-center py-20 text-gray-400 font-medium">No new users found. Try searching!</div>
                     ) : displayedDiscovery.map((p: any) => (
                     <div key={p.id} className="bg-white dark:bg-black border border-gray-100 dark:border-gray-800 rounded-2xl p-4 flex flex-col items-center text-center transition-all hover:shadow-md relative group">
-                        <div onClick={() => navigate(`/profile/${p.username || p.id}`)} className="cursor-pointer">
+                        <div onClick={() => navigate(`/profile/${p.username}`)} className="cursor-pointer">
                             <ProfileAvatar userId={p.id} defaultAvatar={p.avatar_url || undefined} name={p.display_name || p.username || 'User'} className="w-20 h-20 rounded-full object-cover shadow-md mb-3 border-2 border-white dark:border-gray-700" />
                         </div>
                         <p className="font-bold text-gray-900 dark:text-white truncate w-full flex items-center justify-center gap-1">
@@ -652,7 +577,7 @@ const Friends: React.FC = () => {
                         </p>
                         <p className="text-xs text-gray-500 mb-4 font-medium italic">@{p.username}</p>
                         {p.is_pending ? (
-                            <button onClick={() => cancelRequest(p.friendship_id, p.id)} className="w-full bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 py-2 rounded-xl font-bold flex items-center justify-center gap-2 hover:bg-red-100 dark:hover:bg-red-900/40 transition-all">
+                            <button onClick={() => cancelRequest(p.friendship_id)} className="w-full bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 py-2 rounded-xl font-bold flex items-center justify-center gap-2 hover:bg-red-100 dark:hover:bg-red-900/40 transition-all">
                                 <X size={16}/> Cancel Request
                             </button>
                         ) : (
@@ -674,7 +599,7 @@ const Friends: React.FC = () => {
                         <div className="col-span-full text-center py-20 text-gray-400 font-medium">You haven't added any friends yet.</div>
                     ) : displayedFriends.map((f: any) => (
                     <div key={f.id} className="bg-white dark:bg-black border border-gray-100 dark:border-gray-800 rounded-2xl p-4 flex items-center justify-between shadow-sm hover:shadow-md transition-all group">
-                        <div className="flex items-center gap-4 cursor-pointer" onClick={() => navigate(`/profile/${f.username || f.id}`)}>
+                        <div className="flex items-center gap-4 cursor-pointer" onClick={() => navigate(`/profile/${f.username}`)}>
                         <ProfileAvatar userId={f.id} defaultAvatar={f.avatar_url || undefined} name={f.display_name || f.username || 'User'} className="w-16 h-16 rounded-full border shadow-sm object-cover" />
                         <div>
                             <p className="font-bold text-gray-900 dark:text-white text-lg group-hover:text-[#1877F2] transition-colors flex items-center gap-1">
@@ -696,9 +621,9 @@ const Friends: React.FC = () => {
 
             {activeTab === 'blocked' && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 animate-in fade-in duration-300">
-                    {displayedBlocked.length === 0 ? (
+                    {blockedUsers.length === 0 ? (
                         <div className="col-span-full text-center py-20 text-gray-400 font-medium">No blocked users.</div>
-                    ) : displayedBlocked.map((f: any) => (
+                    ) : blockedUsers.map((f: any) => (
                     <div key={f.id} className="bg-white dark:bg-black border border-gray-100 dark:border-gray-800 rounded-2xl p-4 flex items-center justify-between shadow-sm hover:shadow-md transition-all">
                         <div className="flex items-center gap-4 opacity-50">
                         <ProfileAvatar userId={f.id} defaultAvatar={f.avatar_url || undefined} name={f.display_name || f.username || 'User'} className="w-12 h-12 rounded-full border shadow-sm object-cover grayscale" />
