@@ -1,59 +1,70 @@
 import path from 'path';
-import { defineConfig, loadEnv } from 'vite';
+import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
-export default defineConfig(({ mode }) => {
-    const env = loadEnv(mode, '.', '');
-    return {
-      server: {
-        port: 3000,
-        host: '0.0.0.0',
+export default defineConfig(() => {
+  const buildTime = Date.now().toString();
+  const autoVersion = `1.0.${buildTime.slice(-6)}`;
+
+  return {
+    server: {
+      port: 3000,
+      host: '0.0.0.0',
+    },
+    plugins: [
+      react(),
+      tailwindcss(),
+      {
+        name: 'auto-version-manifest',
+        generateBundle() {
+          this.emitFile({
+            type: 'asset',
+            fileName: 'version.json',
+            source: JSON.stringify({ version: autoVersion, buildTime }, null, 2),
+          });
+        },
       },
-      plugins: [
-        react(),
-        tailwindcss(),
-        VitePWA({
-          strategies: 'injectManifest',
-          srcDir: 'src',
-          filename: 'sw.ts',
-          registerType: 'autoUpdate',
-          injectManifest: {
-            maximumFileSizeToCacheInBytes: 6000000,
-            globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2,ttf}']
+      VitePWA({
+        strategies: 'injectManifest',
+        srcDir: 'src',
+        filename: 'sw.ts',
+        registerType: 'autoUpdate',
+        manifest: false,
+        injectManifest: {
+          maximumFileSizeToCacheInBytes: 500000,
+          globPatterns: [
+            'favicon.ico',
+            'pwa-*.png',
+            'maskable-icon-512x512.png',
+            'apple-touch-icon.png',
+            'manifest.json',
+          ],
+          globIgnores: ['**/index.html', '**/group1-shard*', '**/model.min-*'],
+        },
+      }),
+    ],
+    define: {
+      'import.meta.env.VITE_BUILD_TIME': JSON.stringify(buildTime),
+      'import.meta.env.VITE_APP_VERSION': JSON.stringify(autoVersion),
+    },
+    build: {
+      target: ['es2020', 'chrome87', 'safari14'],
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('/node_modules/three/') || id.includes('\\node_modules\\three\\')) {
+              return 'vendor-three';
+            }
           },
-          manifest: {
-            name: 'Next',
-            short_name: 'Next',
-            theme_color: '#ffffff',
-            background_color: '#f0f2f5',
-            display: 'standalone',
-            start_url: '/',
-            share_target: {
-              action: "/create-post",
-              method: "GET",
-              params: {
-                title: "title",
-                text: "text",
-                url: "url"
-              }
-            },
-            icons: [
-              { "src": "pwa-192x192.png", "sizes": "192x192", "type": "image/png" },
-              { "src": "pwa-512x512.png", "sizes": "512x512", "type": "image/png" },
-              { "src": "maskable-icon-512x512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
-            ]
-          }
-        })
-      ],
-      define: {
-        'import.meta.env.VITE_BUILD_TIME': JSON.stringify(Date.now().toString())
+        },
       },
-      resolve: {
-        alias: {
-          '@': path.resolve(__dirname, './src'),
-        }
-      }
-    };
+    },
+    resolve: {
+      alias: {
+        '@': path.resolve(__dirname, './src'),
+      },
+    },
+  };
 });
