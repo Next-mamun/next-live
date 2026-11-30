@@ -159,7 +159,7 @@ const resilientSupabaseFetch: typeof fetch = async (input, init) => {
   }
 
   try {
-    return await fetchWithTimeout(rawUrl, normalizedInit, 3500);
+    return await fetchWithTimeout(rawUrl, normalizedInit, 2200);
   } catch (err: any) {
     if (err?._externalAbort) {
       throw err;

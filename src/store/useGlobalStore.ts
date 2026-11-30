@@ -352,7 +352,7 @@ export const useGlobalStore = create<GlobalState>()(
 
             if (activeDB === 'firebase') {
               try {
-                await runWithTimeout(fetchFromFirebase(), 12000, 'Firebase feed');
+                await runWithTimeout(fetchFromFirebase(), 6000, 'Firebase feed');
                 if (!loadMore && fetchedDocs.length === 0) {
                   await runWithTimeout(fetchFromSupabase(), 8000, 'Supabase feed empty fallback');
                   if (fetchedDocs.length > 0) usedDB = 'supabase';
@@ -373,10 +373,10 @@ export const useGlobalStore = create<GlobalState>()(
               }
             } else {
               try {
-                await runWithTimeout(fetchFromSupabase(), 7000, 'Supabase feed');
+                await runWithTimeout(fetchFromSupabase(), 6500, 'Supabase feed');
                 if (!loadMore && fetchedDocs.length === 0) {
                   // Supabase has no posts yet — always fall back to Firebase so Home Feed is never stuck empty!
-                  await runWithTimeout(fetchFromFirebase(), 12000, 'Firebase feed empty fallback');
+                  await runWithTimeout(fetchFromFirebase(), 7000, 'Firebase feed empty fallback');
                   if (fetchedDocs.length > 0) {
                     usedDB = 'firebase';
                     clearDBFallback();
@@ -387,7 +387,7 @@ export const useGlobalStore = create<GlobalState>()(
               } catch (supaErr) {
                 console.warn("Supabase fetch failed/timed out, switching back to Firebase:", supaErr);
                 switchDB('supabase');
-                await runWithTimeout(fetchFromFirebase(), 12000, 'Firebase feed fallback');
+                await runWithTimeout(fetchFromFirebase(), 7000, 'Firebase feed fallback');
                 usedDB = 'firebase';
                 if (fetchedDocs.length > 0) clearDBFallback();
               }

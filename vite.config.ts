@@ -38,8 +38,14 @@ export default defineConfig(({ mode }) => {
               if (id.includes('lucide-react') || id.includes('motion') || id.includes('sonner')) {
                 return 'vendor-ui';
               }
-              if (id.includes('emoji-picker-react') || id.includes('peerjs') || id.includes('react-youtube')) {
-                return 'vendor-media';
+              if (id.includes('emoji-picker-react')) {
+                return 'vendor-emoji';
+              }
+              if (id.includes('peerjs')) {
+                return 'vendor-peer';
+              }
+              if (id.includes('react-youtube')) {
+                return 'vendor-youtube';
               }
               return undefined;
             },

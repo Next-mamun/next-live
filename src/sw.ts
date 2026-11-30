@@ -109,7 +109,7 @@ registerRoute(
     !/^\/google[a-z0-9]+\.html$/i.test(url.pathname),
   new NetworkFirst({
     cacheName: HTML_SHELL_CACHE,
-    networkTimeoutSeconds: 4,
+    networkTimeoutSeconds: 3,
     plugins: [
       new CacheableResponsePlugin({ statuses: [200] }),
       {

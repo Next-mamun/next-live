@@ -106,35 +106,20 @@
         }
       });
 
-      // 3. Generous 22s white-screen watchdog so first-time users on slow 3G/mobile networks never get interrupted mid-load
+      // 3. Non-destructive slow-network hint (NEVER aborts or wipes in-progress script downloads on slow mobile networks!)
       setTimeout(function() {
         if (window.__NEXT_APP_MOUNTED) return;
-        var root = document.getElementById('root');
-        var hasAppContent = root && root.childElementCount > 0 && !document.getElementById('next-boot-splash');
-        if (hasAppContent) return;
+        var splash = document.getElementById('next-boot-splash');
+        if (!splash) return;
 
-        var lastWatchdog = Number(safeSessionGet(watchdogLockKey) || '0');
-        var isOnline = typeof navigator.onLine === 'boolean' ? navigator.onLine : true;
-        if (isOnline && Date.now() - lastWatchdog > 45000) {
-          safeSessionSet(watchdogLockKey, String(Date.now()));
-          clearSwAndCaches().finally(function() {
-            try { window.location.replace(buildBustUrl()); } catch (_) { window.location.reload(); }
-          });
-          return;
-        }
+        var hint = document.createElement('div');
+        hint.id = 'next-slow-network-hint';
+        hint.style.cssText = 'margin-top:8px;text-align:center;max-width:300px;padding:0 16px;';
+        hint.innerHTML =
+          '<p style="margin:0 0 10px;font-size:12px;color:#65676B;line-height:1.45;">ইন্টারনেট ধীরগতির কারণে লোড হতে একটু সময় লাগছে। অপেক্ষা করুন অথবা রিট্রাই চাপুন।</p>' +
+          '<button id="next-watchdog-reload-btn" style="padding:9px 18px;border:none;border-radius:10px;background:#1877F2;color:#fff;font-weight:700;font-size:13px;cursor:pointer;">Retry Now</button>';
+        splash.appendChild(hint);
 
-        if (!root) return;
-        var isDark = false;
-        try { isDark = window.localStorage && localStorage.getItem('next_media_theme') === 'dark'; } catch (_) {}
-        root.innerHTML =
-          '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:' + (isDark ? '#000000' : '#f0f2f5') + ';font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;">' +
-            '<div style="max-width:380px;width:100%;background:' + (isDark ? '#18191a' : '#ffffff') + ';border-radius:20px;padding:28px;text-align:center;box-shadow:0 10px 30px rgba(0,0,0,0.12);">' +
-              '<img src="/Next-AppLogo.jpg" alt="Next" style="width:56px;height:56px;margin:0 auto 14px;border-radius:16px;object-fit:cover;box-shadow:0 6px 18px rgba(24,119,242,0.22);" />' +
-              '<h2 style="margin:0 0 8px;font-size:19px;font-weight:800;color:' + (isDark ? '#f3f4f6' : '#111827') + ';">Connection Slow or Cache Stale</h2>' +
-              '<p style="margin:0 0 20px;font-size:13px;color:' + (isDark ? '#9ca3af' : '#4b5563') + ';line-height:1.5;">ইন্টারনেট ধীরগতির কারণে বা পুরনো ক্যাশের জন্য অ্যাপ লোড হতে সময় লাগছে। আবার চেষ্টা করতে নিচের বাটনে চাপ দিন।</p>' +
-              '<button id="next-watchdog-reload-btn" style="width:100%;padding:12px 16px;border:none;border-radius:12px;background:#1877F2;color:#fff;font-weight:700;font-size:14px;cursor:pointer;">Refresh &amp; Retry Now</button>' +
-            '</div>' +
-          '</div>';
         var btn = document.getElementById('next-watchdog-reload-btn');
         if (btn) {
           btn.addEventListener('click', function() {
@@ -144,7 +129,7 @@
             });
           });
         }
-      }, 22000);
+      }, 18000);
     })();
   </script>
 
