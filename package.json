@@ -25,6 +25,7 @@
     "@types/three": "^0.187.0",
     "@upstash/redis": "^1.37.0",
     "browser-image-compression": "^2.0.2",
+    "buffer": "^6.0.3",
     "canvas-confetti": "^1.9.4",
     "clsx": "^2.1.1",
     "dexie": "^4.4.5",
