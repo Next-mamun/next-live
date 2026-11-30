@@ -4,8 +4,6 @@ import React, { useState, useEffect, useRef } from 'react';
 import { ThumbsUp, MessageSquare, Trash2, Eye, Send, MessageCircle, Share2, Clapperboard } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { db } from '@/lib/firebase';
-import { doc, getDoc, setDoc, deleteDoc, updateDoc, collection, query, where, getDocs, addDoc, increment } from 'firebase/firestore';
 import { useAuth, useTheme } from '@/contexts/AuthContext';
 import { VerifiedBadge } from '@/components/VerifiedBadge';
 import ZoomableImage from '@/components/ZoomableImage';
@@ -16,7 +14,6 @@ import EmbedPlayer from '@/components/EmbedPlayer';
 import ConfirmDialog from '@/components/ConfirmDialog';
 import { formatTime, playInteractionSound, triggerHaptic } from '@/lib/utils';
 import { toast } from 'sonner';
-import { triggerNotification } from '@/services/notificationService';
 import { useGlobalStore } from '@/store/useGlobalStore';
 
 interface PostCardProps {
@@ -53,6 +50,10 @@ const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCar
 
   const loadCommentsOnDemand = async () => {
     try {
+       const [{ db }, { collection, query, where, getDocs, doc, getDoc }] = await Promise.all([
+         import('@/lib/firebase'),
+         import('firebase/firestore'),
+       ]);
        const cSnap = await getDocs(query(collection(db, 'comments'), where('post_id', '==', post.id)));
        const commentsData = await Promise.all(cSnap.docs.map(async cd => {
           const cdData = cd.data();
@@ -166,6 +167,10 @@ const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCar
     }
     
     try {
+      const [{ db }, { doc, deleteDoc, setDoc, addDoc, collection }] = await Promise.all([
+        import('@/lib/firebase'),
+        import('firebase/firestore'),
+      ]);
       const likeId = `${post.id}_${currentUser.id}`;
       const likeDocRef = doc(db, 'likes', likeId);
 
@@ -192,6 +197,7 @@ const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCar
             created_at: new Date().toISOString()
           });
           
+          const { triggerNotification } = await import('@/services/notificationService');
           triggerNotification(
             post.user_id,
             `${senderName}${usernameTag}`,
@@ -292,6 +298,10 @@ const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCar
     setHasFetchedComments(true);
 
     try {
+      const [{ db }, { addDoc, collection, updateDoc, doc, increment }] = await Promise.all([
+        import('@/lib/firebase'),
+        import('firebase/firestore'),
+      ]);
       const docRef = await addDoc(collection(db, 'comments'), { 
         post_id: post.id, 
         user_id: currentUser.id, 
@@ -337,6 +347,7 @@ const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCar
           created_at: new Date().toISOString()
         }).catch(() => {});
         
+        const { triggerNotification } = await import('@/services/notificationService');
         triggerNotification(
           post.user_id,
           `${senderName}${usernameTag}`,
@@ -412,6 +423,10 @@ const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCar
       }).catch(() => {});
       
       // Delete post directly from Firestore
+      const [{ db }, { deleteDoc, doc }] = await Promise.all([
+        import('@/lib/firebase'),
+        import('firebase/firestore'),
+      ]);
       await deleteDoc(doc(db, 'posts', postId));
       
       // Also try to remove from supabase if available
@@ -617,6 +632,10 @@ const PostCard = React.memo(({ post, onObserve, isProfileView = false }: PostCar
                 onClick={async () => {
                   if (!reportReason.trim()) return toast.error('Please provide a reason');
                   try {
+                    const [{ db }, { addDoc, collection }] = await Promise.all([
+                      import('@/lib/firebase'),
+                      import('firebase/firestore'),
+                    ]);
                     await addDoc(collection(db, 'reports'), {
                       reporter_id: currentUser?.id,
                       reported_entity_id: post.id,

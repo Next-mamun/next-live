@@ -1,5 +1,3 @@
-import { auth } from '@/lib/firebase';
-import { signOut } from 'firebase/auth';
 import { safeLocalGet, safeLocalRemove, safeLocalSet } from '@/lib/utils';
 
 export const AUTO_LOGIN_REINSTALL_KEY = 'next_auto_login_reinstall';
@@ -58,6 +56,10 @@ export const enforceFreshLoginAfterReinstall = async (): Promise<void> => {
   safeLocalRemove(PENDING_REINSTALL_LOGOUT_KEY);
 
   try {
+    const [{ auth }, { signOut }] = await Promise.all([
+      import('@/lib/firebase'),
+      import('firebase/auth'),
+    ]);
     await signOut(auth);
   } catch (_) {}
 

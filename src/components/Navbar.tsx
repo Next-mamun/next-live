@@ -3,10 +3,6 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { Bell, User, LogOut, Menu, BookOpen, Tv, LogIn, Bot, Video } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
-import { doc, updateDoc } from 'firebase/firestore';
-import { db } from '../lib/firebase';
-import { supabase } from '@/lib/supabase';
-import { fetchProfilesBatchSmart } from '@/lib/profileSync';
 import { VerifiedBadge } from './VerifiedBadge';
 import { ProfileAvatar } from './ProfileAvatar';
 import { useGlobalStore } from '@/store/useGlobalStore';
@@ -131,6 +127,7 @@ const Navbar: React.FC = () => {
 
       missingIds.forEach(id => fetchingRefs.current.add(id));
 
+      const { fetchProfilesBatchSmart } = await import('@/lib/profileSync');
       const fetchedMap = await fetchProfilesBatchSmart(missingIds);
       if (fetchedMap.size > 0) {
         setProfilesCache(prev => {
@@ -152,7 +149,13 @@ const Navbar: React.FC = () => {
   const handleNotificationClick = async (e: React.MouseEvent, notif: any) => {
     setShowNotifications(false);
     if (!notif.id.toString().startsWith('msg-')) {
-      try { await updateDoc(doc(db, 'notifications', notif.id), { is_read: true }); } catch(e) {}
+      try {
+        const [{ doc, updateDoc }, { db }] = await Promise.all([
+          import('firebase/firestore'),
+          import('../lib/firebase'),
+        ]);
+        await updateDoc(doc(db, 'notifications', notif.id), { is_read: true });
+      } catch(e) {}
     }
     
     if (notif.type === 'message') {
@@ -177,6 +180,7 @@ const Navbar: React.FC = () => {
 
       if (currentUser?.id && notif.sender_id) {
         try {
+          const { supabase } = await import('@/lib/supabase');
           await supabase
             .from('messages')
             .update({ is_read: true })

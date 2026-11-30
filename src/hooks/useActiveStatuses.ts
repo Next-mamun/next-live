@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/contexts/AuthContext';
-import { StatusGroup, fetchActiveStatusGroups } from '@/services/statusService';
+import type { StatusGroup } from '@/services/statusService';
 
 const sessionViewedIds = new Set<string>();
 
@@ -26,7 +26,10 @@ export const useActiveStatuses = () => {
 
   const { data, isLoading, refetch } = useQuery({
     queryKey,
-    queryFn: () => fetchActiveStatusGroups(currentUser?.id),
+    queryFn: async () => {
+      const { fetchActiveStatusGroups } = await import('@/services/statusService');
+      return fetchActiveStatusGroups(currentUser?.id);
+    },
     staleTime: 30_000,
     refetchInterval: 60_000,
   });

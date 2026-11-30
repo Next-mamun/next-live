@@ -1,21 +1,8 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from 'react';
-import { db, storage, auth } from '../lib/firebase';
-import { collection, addDoc, updateDoc, setDoc, doc, serverTimestamp } from 'firebase/firestore';
-import { dualWritePost, dualWriteMessage } from '@/lib/dbHelper';
-import { supabase } from '@/lib/supabase';
-import { syncProfileToSupabase, cacheUserInDexie } from '@/lib/profileSync';
-import { ref, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
-import Draggable from 'react-draggable';
-import { Pause, Play, X, RefreshCw } from 'lucide-react';
+import { X, RefreshCw } from 'lucide-react';
 import * as idb from 'idb-keyval';
-import * as tus from 'tus-js-client';
-import { invalidatePostsCache, redis } from '@/lib/redis';
-import { triggerNotification } from '@/services/notificationService';
 import { getSafeMessagePreview, parseMessageJsonMeta } from '@/lib/utils';
 import { toast } from 'sonner';
-
-import imageCompression from 'browser-image-compression';
-import { scanMediaContent, showAdultContentBlockedAlert } from '@/services/contentModeration';
 
 interface UploadTask {
   id: string;
@@ -126,6 +113,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           try {
             // Perform ultra-strict AI content scan for images and videos (unless already scanned by caller)
             if ((isImage || isVideo) && !metadata?.skipModeration) {
+              const { scanMediaContent, showAdultContentBlockedAlert } = await import('@/services/contentModeration');
               const moderationCheck = await scanMediaContent(file);
               if (!moderationCheck.isSafe) {
                 clearInterval(interval);
@@ -159,6 +147,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               
               if (isImage) {
                 try {
+                  const { default: imageCompression } = await import('browser-image-compression');
                   const options = { maxSizeMB: 1, maxWidthOrHeight: 1024, useWebWorker: true };
                   fileBody = await imageCompression(fileBody as File, options);
                   if (fileBody.type && fileBody.type.includes('/')) {
@@ -172,6 +161,10 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               const fileName = `${Date.now()}_${Math.random().toString(36).substring(7)}.${fileExt}`;
               const filePath = `profiles/${metadata.userId}/${fileName}`;
               
+              const [{ storage }, { ref, uploadBytesResumable, getDownloadURL }] = await Promise.all([
+                import('../lib/firebase'),
+                import('firebase/storage'),
+              ]);
               const storageRef = ref(storage, filePath);
               const uploadTask = uploadBytesResumable(storageRef, fileBody);
               uploadTasks.current[id] = uploadTask;
@@ -203,6 +196,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             } else {
               if (isImage && fileBody.size > 400 * 1024) {
                 try {
+                  const { default: imageCompression } = await import('browser-image-compression');
                   const options = {
                     maxSizeMB: 2,
                     maxWidthOrHeight: 1920,
@@ -291,6 +285,10 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                   fileExt = 'jpeg';
                 }
                 
+                const [{ auth, storage }, { ref, uploadBytesResumable, getDownloadURL }] = await Promise.all([
+                  import('../lib/firebase'),
+                  import('firebase/storage'),
+                ]);
                 const fileName = `${Date.now()}_${Math.random().toString(36).substring(7)}.${fileExt}`;
                 const userId = metadata?.userId || auth.currentUser?.uid || 'anonymous';
                 const filePath = `uploads/${userId}/${type}/${fileName}`;
@@ -371,6 +369,11 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setUploads(prev => prev.map(x => x.id === id ? { ...x, status: 'uploading' } : x));
 
       if (type === 'post') {
+        const [{ serverTimestamp }, { dualWritePost }, { invalidatePostsCache }] = await Promise.all([
+          import('firebase/firestore'),
+          import('@/lib/dbHelper'),
+          import('@/lib/redis'),
+        ]);
         let postData: any;
         if (metadata.payload) {
           postData = { ...metadata.payload, media_url: mediaUrl, media_type: mediaType };
@@ -386,7 +389,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
 
         postData.created_at = serverTimestamp();
-        const postDoc = await dualWritePost(postData);
+        await dualWritePost(postData);
         await invalidatePostsCache();
       } else if (type === 'story') {
         const safeHours = Math.min(168, Math.max(24, Number(metadata?.durationHours) || 24));
@@ -434,11 +437,19 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           created_at_ms: createdAtMs,
           edit_metadata: metadata.editMetadata || null,
         };
+        const [{ db }, { addDoc, collection }] = await Promise.all([
+          import('../lib/firebase'),
+          import('firebase/firestore'),
+        ]);
         await addDoc(collection(db, 'stories'), storyPayload);
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('next_status_updated'));
         }
       } else if (type === 'reel') {
+        const [{ serverTimestamp }, { dualWritePost }] = await Promise.all([
+          import('firebase/firestore'),
+          import('@/lib/dbHelper'),
+        ]);
         const payload = {
           user_id: metadata.userId,
           content: metadata.payload.content || metadata.payload.caption || '',
@@ -451,6 +462,13 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         };
         await dualWritePost(payload);
       } else if (type === 'message') {
+        const [{ auth, db }, { addDoc, collection }, { dualWriteMessage }, { triggerNotification }, { redis }] = await Promise.all([
+          import('../lib/firebase'),
+          import('firebase/firestore'),
+          import('@/lib/dbHelper'),
+          import('@/services/notificationService'),
+          import('@/lib/redis'),
+        ]);
         const createdAtIso = metadata?.payload?.local_created_at || new Date().toISOString();
         const msgId = metadata?.payload?.id || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
         const payload = { ...metadata.payload, id: msgId, created_at: createdAtIso };
@@ -519,11 +537,17 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
         const targetId = String(metadata.userId || '');
         if (targetId.startsWith('group_')) {
+          const { supabase } = await import('@/lib/supabase');
           await supabase
             .from('profiles')
             .update({ ...payload, updated_at: new Date().toISOString() })
             .eq('id', targetId);
         } else if (targetId) {
+          const [{ db }, { setDoc, doc }, { syncProfileToSupabase, cacheUserInDexie }] = await Promise.all([
+            import('../lib/firebase'),
+            import('firebase/firestore'),
+            import('@/lib/profileSync'),
+          ]);
           await setDoc(doc(db, 'profiles', targetId), payload, { merge: true }).catch((err) => {
             console.warn('Firestore profile update warning:', err);
           });

@@ -6,8 +6,6 @@ import { ProfileAvatar } from '@/components/ProfileAvatar';
 import VideoPlayer from '@/components/VideoPlayer';
 import EmbedPlayer from '@/components/EmbedPlayer';
 import { useAuth, useTheme } from '@/contexts/AuthContext';
-import { db } from '../lib/firebase';
-import { doc, getDoc, updateDoc, collection, query, where, getDocs, limit, increment } from 'firebase/firestore';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQueryClient, useQuery } from '@tanstack/react-query';
 
@@ -159,6 +157,10 @@ const Feed: React.FC = () => {
       }
 
       try {
+        const [{ db }, { collection, query, where, getDocs, limit }] = await Promise.all([
+          import('../lib/firebase'),
+          import('firebase/firestore'),
+        ]);
         const qReels = query(collection(db, 'reels'), limit(10));
         const reelsSnap = await getDocs(qReels).catch(() => ({ docs: [] } as any));
         
@@ -226,6 +228,10 @@ const Feed: React.FC = () => {
   const getProfile = async (userId: string) => {
      if (!userId) return null;
      if (profileCache.has(userId)) return profileCache.get(userId);
+     const [{ db }, { doc, getDoc }] = await Promise.all([
+       import('../lib/firebase'),
+       import('firebase/firestore'),
+     ]);
      const userDoc = await getDoc(doc(db, 'profiles', userId));
      const data = userDoc.exists() ? userDoc.data() : null;
      profileCache.set(userId, data);
@@ -255,6 +261,10 @@ const Feed: React.FC = () => {
     queryKey: ['post', sharedPostId],
     queryFn: async () => {
       if (!sharedPostId) return null;
+      const [{ db }, { doc, getDoc }] = await Promise.all([
+        import('../lib/firebase'),
+        import('firebase/firestore'),
+      ]);
       const postDoc = await getDoc(doc(db, 'posts', sharedPostId));
       if (!postDoc.exists()) return null;
       const data = postDoc.data();
@@ -344,6 +354,10 @@ const Feed: React.FC = () => {
   const incrementViewCount = async (postId: string) => {
     if (!currentUser?.id) return;
     try {
+      const [{ db }, { doc, updateDoc, increment }] = await Promise.all([
+        import('../lib/firebase'),
+        import('firebase/firestore'),
+      ]);
       const postRef = doc(db, 'posts', postId);
       updateDoc(postRef, { views: increment(1) }).catch(() => {});
     } catch (err) {

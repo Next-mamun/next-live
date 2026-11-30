@@ -2,7 +2,6 @@
 import React, { useState, useEffect, Suspense, lazy, useRef } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import Navbar from '@/components/Navbar';
-import Sidebar from '@/components/Sidebar';
 import BottomNav from '@/components/BottomNav';
 import {
   AnyNextoEmoteId,
@@ -16,14 +15,6 @@ import {
 } from '@/lib/nextoEmotes';
 import OTAUpdateBanner from '@/components/OTAUpdateBanner';
 import { UserProfile as User } from '@/types';
-import { auth, db } from '@/lib/firebase';
-import { generateBio } from '@/services/geminiService';
-import { onAuthStateChanged, signOut, getRedirectResult } from 'firebase/auth';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { localDB, getBase64Image } from '@/lib/dexie';
-import { syncProfileToSupabase, ensureUniqueUsername, backfillPublicProfilesOnce, fetchProfileSmart, cacheUserInDexie } from '@/lib/profileSync';
-import { useWakeLock } from '@/hooks/useWakeLock';
-import { requestNotificationPermission, flushPendingFCMToken, playNotificationSound, showInAppNotificationToast, listenForegroundMessages, isMessageAlertsEnabled, isMentionAlertsEnabled } from '@/services/notificationService';
 import { toast } from 'sonner';
 import { useQueryClient } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
@@ -115,10 +106,9 @@ const AuthRouteRedirect: React.FC = () => {
 
 // Note: Chunk loading recovery is handled safely in src/index.tsx with external script & protected-route guards.
 
-// Keep Feed eager for instant 0ms Home rendering; lazy-load secondary routes so initial JS stays lightweight across all browsers
-import Feed from '@/pages/Feed';
+// Keep only the ultra-lightweight App shell (Navbar + BottomNav + Route skeleton) eager;
+// lazy-load Feed and all secondary routes so first-time visitors render the UI page immediately without waiting for backend SDKs
 import DeepLinkRouterGuard from '@/components/DeepLinkRouterGuard';
-import { AuthBottomSheet } from '@/components/AuthBottomSheet';
 import { GuestLockedView } from '@/components/GuestLockedView';
 
 const safeLazy = (importFn: () => Promise<any>) =>
@@ -144,6 +134,11 @@ const safeLazy = (importFn: () => Promise<any>) =>
     }
   });
 
+const Feed = safeLazy(() => import('@/pages/Feed'));
+const Sidebar = safeLazy(() => import('@/components/Sidebar'));
+const AuthBottomSheet = safeLazy(() =>
+  import('@/components/AuthBottomSheet').then((m) => ({ default: m.AuthBottomSheet }))
+);
 const NextoRobot = safeLazy(() => import('@/components/NextoRobot'));
 const Messages = safeLazy(() => import('@/pages/Messages'));
 const Friends = safeLazy(() => import('@/pages/Friends'));
@@ -159,6 +154,41 @@ const Reels = safeLazy(() => import('@/pages/Reels'));
 const Meet = safeLazy(() => import('@/pages/Meet'));
 const ChildSafety = safeLazy(() => import('@/pages/ChildSafety'));
 const Features = safeLazy(() => import('@/pages/Features'));
+
+const InitialPageSkeleton: React.FC = () => (
+  <div className="max-w-2xl mx-auto px-3 sm:px-4 pt-3 pb-10 space-y-4">
+    <div className="bg-white dark:bg-[#1c1c1e] rounded-2xl p-4 shadow-sm border border-gray-100 dark:border-gray-800 animate-pulse">
+      <div className="flex items-center gap-3">
+        <div className="w-10 h-10 rounded-full bg-gray-200 dark:bg-gray-800 shrink-0" />
+        <div className="h-10 flex-1 rounded-full bg-gray-100 dark:bg-gray-800/80" />
+      </div>
+      <div className="mt-3 pt-3 border-t border-gray-100 dark:border-gray-800 flex gap-2">
+        <div className="h-8 flex-1 rounded-xl bg-gray-100 dark:bg-gray-800/70" />
+        <div className="h-8 flex-1 rounded-xl bg-gray-100 dark:bg-gray-800/70" />
+        <div className="h-8 flex-1 rounded-xl bg-gray-100 dark:bg-gray-800/70" />
+      </div>
+    </div>
+    {[0, 1].map((idx) => (
+      <div
+        key={idx}
+        className="bg-white dark:bg-[#1c1c1e] rounded-2xl p-4 shadow-sm border border-gray-100 dark:border-gray-800 space-y-3 animate-pulse"
+      >
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-full bg-gray-200 dark:bg-gray-800" />
+          <div className="space-y-2 flex-1">
+            <div className="h-3.5 w-32 rounded bg-gray-200 dark:bg-gray-800" />
+            <div className="h-2.5 w-20 rounded bg-gray-100 dark:bg-gray-800/70" />
+          </div>
+        </div>
+        <div className="space-y-2">
+          <div className="h-3 w-full rounded bg-gray-100 dark:bg-gray-800/70" />
+          <div className="h-3 w-4/5 rounded bg-gray-100 dark:bg-gray-800/70" />
+        </div>
+        <div className="h-52 w-full rounded-xl bg-gray-100 dark:bg-gray-800/60" />
+      </div>
+    ))}
+  </div>
+);
 
 // Preload helper for secondary lazy routes on hover/pointer-down
 export const preloadAppRoute = (route: string) => {
@@ -320,6 +350,7 @@ const AppLayout: React.FC = () => {
   const isLockedViewportPage = isMessages || isCinema || isMeet;
   const isChatOpen = useGlobalStore(state => state.isChatOpen);
   const setIsChatOpen = useGlobalStore(state => state.setIsChatOpen);
+  const isAuthModalOpen = useGlobalStore(state => state.isAuthModalOpen);
 
   useEffect(() => {
     if (isAuthPage) {
@@ -379,87 +410,21 @@ const AppLayout: React.FC = () => {
     }
   }, [navigate]);
 
-  // Foreground FCM message listener
+  // Foreground FCM message listener (deferred after initial UI render)
   useEffect(() => {
     let unsubForeground: any;
-    listenForegroundMessages((payload) => {
-      const senderId = payload.data?.sender_id;
-      const msgType = payload.data?.type;
-      if (msgType === 'message' && (!isMessageAlertsEnabled() || (senderId && isChatMuted(senderId)))) return;
-      if (msgType === 'mention' && !isMentionAlertsEnabled()) return;
-
-      const isLiveProposal = msgType === 'live_proposal' || payload.data?.action === 'LIVE_PROPOSAL_REQUEST';
-      if (isLiveProposal && senderId) {
-        useGlobalStore.getState().setPendingLiveProposal({
-          senderId,
-          senderName: payload.data?.sender_name || 'Friend',
-          senderAvatar: payload.data?.sender_avatar,
-          timestamp: Date.now()
-        });
-        window.dispatchEvent(new CustomEvent('P2P_SIGNAL', {
-          detail: {
-            peerId: senderId,
-            data: {
-              type: 'LIVE_PROPOSAL_REQUEST',
-              sender_id: senderId,
-              sender_name: payload.data?.sender_name,
-              sender_avatar: payload.data?.sender_avatar
-            }
-          }
-        }));
-      }
-
-      const defaultMsgUrl = senderId
-        ? (isLiveProposal ? `/messages?user=${senderId}&liveProposal=1` : `/messages?user=${senderId}`)
-        : '/';
-      const targetUrl = normalizeAppRoute(
-        payload.data?.url || (msgType === 'message' || isLiveProposal ? defaultMsgUrl : '/')
-      );
-      const title = payload.notification?.title || payload.data?.title || 'New Notification';
-      const body = payload.notification?.body || payload.data?.body || 'You have a new message';
-
-      const { isChatOpen, activeChatId } = useGlobalStore.getState();
-      if ((msgType === 'message' || isLiveProposal) && isChatOpen && activeChatId === senderId) {
-        playNotificationSound();
-        return;
-      }
-
-      const dedupeKey = isLiveProposal && senderId
-        ? `live_prop_${senderId}`
-        : payload.data?.notif_id
-        ? `msg_${payload.data.notif_id}`
-        : (senderId ? `msg_fc_${senderId}_${body}` : undefined);
-
-      showInAppNotificationToast({
-        title,
-        body,
-        avatar: payload.data?.sender_avatar,
-        url: targetUrl,
-        type: msgType,
-        senderId,
-        dedupeKey
-      });
-    }).then(unsub => {
-      unsubForeground = unsub;
-    });
-
-    return () => {
-      if (typeof unsubForeground === 'function') {
-        unsubForeground();
-      }
-    };
-  }, []);
-
-  // Instant In-App Realtime Notification Listener (Sub-100ms delivery)
-  useEffect(() => {
-    if (!currentUser?.id) return;
-    let channel: any;
-    import('@/lib/supabase').then(({ supabase }) => {
-      channel = supabase.channel(`user_notifications_${currentUser.id}`)
-        .on('broadcast', { event: 'IN_APP_NOTIFICATION' }, (event) => {
-          const payload = event.payload;
-          if (!payload) return;
-          const { isChatOpen, activeChatId } = useGlobalStore.getState();
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      if (cancelled) return;
+      import('@/services/notificationService').then(({
+        listenForegroundMessages,
+        playNotificationSound,
+        showInAppNotificationToast,
+        isMessageAlertsEnabled,
+        isMentionAlertsEnabled,
+      }) => {
+        if (cancelled) return;
+        listenForegroundMessages((payload) => {
           const senderId = payload.data?.sender_id;
           const msgType = payload.data?.type;
           if (msgType === 'message' && (!isMessageAlertsEnabled() || (senderId && isChatMuted(senderId)))) return;
@@ -486,8 +451,98 @@ const AppLayout: React.FC = () => {
             }));
           }
 
+          const defaultMsgUrl = senderId
+            ? (isLiveProposal ? `/messages?user=${senderId}&liveProposal=1` : `/messages?user=${senderId}`)
+            : '/';
+          const targetUrl = normalizeAppRoute(
+            payload.data?.url || (msgType === 'message' || isLiveProposal ? defaultMsgUrl : '/')
+          );
+          const title = payload.notification?.title || payload.data?.title || 'New Notification';
+          const body = payload.notification?.body || payload.data?.body || 'You have a new message';
+
+          const { isChatOpen, activeChatId } = useGlobalStore.getState();
           if ((msgType === 'message' || isLiveProposal) && isChatOpen && activeChatId === senderId) {
             playNotificationSound();
+            return;
+          }
+
+          const dedupeKey = isLiveProposal && senderId
+            ? `live_prop_${senderId}`
+            : payload.data?.notif_id
+            ? `msg_${payload.data.notif_id}`
+            : (senderId ? `msg_fc_${senderId}_${body}` : undefined);
+
+          showInAppNotificationToast({
+            title,
+            body,
+            avatar: payload.data?.sender_avatar,
+            url: targetUrl,
+            type: msgType,
+            senderId,
+            dedupeKey
+          });
+        }).then(unsub => {
+          if (cancelled && typeof unsub === 'function') {
+            unsub();
+          } else {
+            unsubForeground = unsub;
+          }
+        });
+      }).catch(() => {});
+    }, 900);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      if (typeof unsubForeground === 'function') {
+        unsubForeground();
+      }
+    };
+  }, []);
+
+  // Instant In-App Realtime Notification Listener (Sub-100ms delivery)
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    let channel: any;
+    let cancelled = false;
+    Promise.all([
+      import('@/lib/supabase'),
+      import('@/services/notificationService'),
+    ]).then(([{ supabase }, notifSvc]) => {
+      if (cancelled) return;
+      channel = supabase.channel(`user_notifications_${currentUser.id}`)
+        .on('broadcast', { event: 'IN_APP_NOTIFICATION' }, (event) => {
+          const payload = event.payload;
+          if (!payload) return;
+          const { isChatOpen, activeChatId } = useGlobalStore.getState();
+          const senderId = payload.data?.sender_id;
+          const msgType = payload.data?.type;
+          if (msgType === 'message' && (!notifSvc.isMessageAlertsEnabled() || (senderId && isChatMuted(senderId)))) return;
+          if (msgType === 'mention' && !notifSvc.isMentionAlertsEnabled()) return;
+
+          const isLiveProposal = msgType === 'live_proposal' || payload.data?.action === 'LIVE_PROPOSAL_REQUEST';
+          if (isLiveProposal && senderId) {
+            useGlobalStore.getState().setPendingLiveProposal({
+              senderId,
+              senderName: payload.data?.sender_name || 'Friend',
+              senderAvatar: payload.data?.sender_avatar,
+              timestamp: Date.now()
+            });
+            window.dispatchEvent(new CustomEvent('P2P_SIGNAL', {
+              detail: {
+                peerId: senderId,
+                data: {
+                  type: 'LIVE_PROPOSAL_REQUEST',
+                  sender_id: senderId,
+                  sender_name: payload.data?.sender_name,
+                  sender_avatar: payload.data?.sender_avatar
+                }
+              }
+            }));
+          }
+
+          if ((msgType === 'message' || isLiveProposal) && isChatOpen && activeChatId === senderId) {
+            notifSvc.playNotificationSound();
             return;
           }
           const defaultUrl = senderId
@@ -500,7 +555,7 @@ const AppLayout: React.FC = () => {
             ? `msg_${payload.data.notif_id}`
             : (senderId ? `msg_bc_${senderId}_${payload.body || ''}` : undefined);
 
-          showInAppNotificationToast({
+          notifSvc.showInAppNotificationToast({
             title: payload.title || 'New Notification',
             body: payload.body || 'You received a notification',
             avatar: payload.data?.sender_avatar,
@@ -538,7 +593,7 @@ const AppLayout: React.FC = () => {
           if (payload.type === 'LIVE_PROPOSAL_REQUEST') {
             const { isChatOpen, activeChatId } = useGlobalStore.getState();
             if (!isChatOpen || activeChatId !== payload.sender_id) {
-              showInAppNotificationToast({
+              notifSvc.showInAppNotificationToast({
                 title: '⚡ Live Typing Request',
                 body: `${payload.sender_name || 'A friend'} wants to start Live Typing! Tap to accept.`,
                 avatar: payload.sender_avatar,
@@ -551,13 +606,14 @@ const AppLayout: React.FC = () => {
           }
         })
         .subscribe();
-    });
+    }).catch(() => {});
 
     return () => {
+      cancelled = true;
       if (channel) {
         import('@/lib/supabase').then(({ supabase }) => {
           supabase.removeChannel(channel);
-        });
+        }).catch(() => {});
       }
     };
   }, [currentUser?.id]);
@@ -744,7 +800,13 @@ const AppLayout: React.FC = () => {
         onTouchEnd={onTouchEnd}
       >
         {!isAuthPage && <Navbar />}
-        {currentUser && <div className="hidden lg:block xl:min-w-[300px] shrink-0 sticky top-14 h-[calc(100vh-3.5rem)] overflow-y-auto"><Sidebar /></div>}
+        {currentUser && (
+          <div className="hidden lg:block xl:min-w-[300px] shrink-0 sticky top-14 h-[calc(100vh-3.5rem)] overflow-y-auto">
+            <Suspense fallback={null}>
+              <Sidebar />
+            </Suspense>
+          </div>
+        )}
         <main 
           ref={mainRef}
           className={`h-full max-h-full min-h-0 w-full flex-1 min-w-0 relative ${!isAuthPage ? 'pt-14' : ''} ${
@@ -773,11 +835,7 @@ const AppLayout: React.FC = () => {
           )}
 
           <div className={isLockedViewportPage ? 'flex-1 w-full flex flex-col min-h-0 max-h-full overflow-hidden' : 'w-full'}>
-          <Suspense fallback={
-            <div className="h-full flex items-center justify-center min-h-[50vh]">
-              <div className="fast-spin rounded-full h-8 w-8 border-t-2 border-b-2 border-[#1877F2]"></div>
-            </div>
-          }>
+          <Suspense fallback={<InitialPageSkeleton />}>
             <Routes>
               {/* Public & Guest-accessible Routes */}
               <Route path="/" element={<Feed />} />
@@ -857,13 +915,34 @@ const AppLayout: React.FC = () => {
           <BottomNav />
         </div>
       )}
-      <AuthBottomSheet />
+      {isAuthModalOpen && (
+        <Suspense fallback={null}>
+          <AuthBottomSheet />
+        </Suspense>
+      )}
     </div>
   );
 };
 
 const App: React.FC = () => {
-  useWakeLock();
+  useEffect(() => {
+    let cleanupWakeLock: (() => void) | undefined;
+    import('@/hooks/useWakeLock').then(({ useWakeLock: _ignored }) => {}).catch(() => {});
+    const requestWake = async () => {
+      try {
+        const nav = navigator as any;
+        if ('wakeLock' in nav) {
+          const lock = await nav.wakeLock.request('screen');
+          cleanupWakeLock = () => { try { lock?.release?.(); } catch (_) {} };
+        }
+      } catch (_) {}
+    };
+    const t = setTimeout(requestWake, 1500);
+    return () => {
+      clearTimeout(t);
+      if (cleanupWakeLock) cleanupWakeLock();
+    };
+  }, []);
 
   useEffect(() => {
     // 1. STATIC BUILD VERSION TRACKING & SILENT STALE CACHE CLEANUP (already on fresh bundle, no extra reload needed)
@@ -1209,6 +1288,10 @@ const App: React.FC = () => {
 
   const logout = async () => {
     try {
+      const [{ auth }, { signOut }] = await Promise.all([
+        import('@/lib/firebase'),
+        import('firebase/auth'),
+      ]);
       await signOut(auth);
     } catch (e) {
       console.error(e);
@@ -1271,68 +1354,80 @@ const App: React.FC = () => {
   };
 
   useEffect(() => {
-    if (currentUser?.id) {
-      const { password: _removedPwd, ...cleanCurrentUser } = currentUser as any;
-      safeLocalSet('next_media_user', JSON.stringify(cleanCurrentUser));
-      useGlobalStore.getState().setCurrentUser(cleanCurrentUser);
-      flushPendingFCMToken(currentUser.id).catch(() => {});
+    if (!currentUser?.id) return;
+    const { password: _removedPwd, ...cleanCurrentUser } = currentUser as any;
+    safeLocalSet('next_media_user', JSON.stringify(cleanCurrentUser));
+    useGlobalStore.getState().setCurrentUser(cleanCurrentUser);
 
-      // Ensure native Android WebView push permission or Web Notification permission
-      if ((window as any).AndroidApp && typeof (window as any).AndroidApp.requestPushPermission === 'function') {
-        requestNotificationPermission();
-      } else if (typeof window !== 'undefined' && 'Notification' in window) {
-        if (Notification.permission === 'default') {
-           setTimeout(() => {
-             toast('Enable Push Notifications', {
+    let cancelled = false;
+    let backfillTimer: any;
+    let unsubMessages: any;
+    let unsubNotifs: any;
+
+    // Defer push permissions, profile backfill, and realtime socket listeners until after initial UI paint
+    const bootTimer = setTimeout(async () => {
+      if (cancelled) return;
+      try {
+        const notifSvc = await import('@/services/notificationService');
+        if (cancelled) return;
+        notifSvc.flushPendingFCMToken(currentUser.id).catch(() => {});
+
+        if ((window as any).AndroidApp && typeof (window as any).AndroidApp.requestPushPermission === 'function') {
+          notifSvc.requestNotificationPermission();
+        } else if (typeof window !== 'undefined' && 'Notification' in window) {
+          if (Notification.permission === 'default') {
+            setTimeout(() => {
+              if (cancelled) return;
+              toast('Enable Push Notifications', {
                 description: 'Get real-time alerts for new messages.',
                 action: {
                   label: 'Allow',
                   onClick: async () => {
-                    await requestNotificationPermission();
+                    await notifSvc.requestNotificationPermission();
                   }
                 },
                 duration: Infinity,
                 id: 'notif-prompt'
-             });
-           }, 2000);
-        } else if (Notification.permission === 'granted') {
-           requestNotificationPermission(); // Gets FCM token silently
+              });
+            }, 2000);
+          } else if (Notification.permission === 'granted') {
+            notifSvc.requestNotificationPermission();
+          }
         }
-      }
+      } catch (_) {}
 
-      // One-time background sync of current user & public legacy profiles to Supabase (deferred so startup stays 100% responsive)
       const syncKey = `supa_self_synced_${currentUser.id}`;
-      let backfillTimer: any;
       if (!safeSessionGet(syncKey)) {
         safeSessionSet(syncKey, '1');
         backfillTimer = setTimeout(() => {
-          syncProfileToSupabase(currentUser).catch(() => {});
-          backfillPublicProfilesOnce().catch(() => {});
+          import('@/lib/profileSync').then(({ syncProfileToSupabase, backfillPublicProfilesOnce }) => {
+            syncProfileToSupabase(currentUser).catch(() => {});
+            backfillPublicProfilesOnce().catch(() => {});
+          }).catch(() => {});
         }, 3500);
       }
 
-      // Initialize global listeners via Zustand Store after UI mounts and Dexie hydrates
-      let cancelled = false;
-      let unsubMessages: any;
-      let unsubNotifs: any;
-      
-      localDB.open().then(() => {
-        if (cancelled) return;
-        unsubMessages = useGlobalStore.getState().initMessageListener(currentUser.id);
-        unsubNotifs = useGlobalStore.getState().initNotificationListener(currentUser.id);
-      }).catch(console.warn);
+      import('@/lib/dexie').then(({ localDB }) => {
+        localDB.open().then(() => {
+          if (cancelled) return;
+          unsubMessages = useGlobalStore.getState().initMessageListener(currentUser.id);
+          unsubNotifs = useGlobalStore.getState().initNotificationListener(currentUser.id);
+        }).catch(console.warn);
+      }).catch(() => {});
+    }, 150);
 
-      return () => {
-        cancelled = true;
-        if (backfillTimer) clearTimeout(backfillTimer);
-        if (unsubMessages) unsubMessages();
-        if (unsubNotifs) unsubNotifs();
-      };
-    }
+    return () => {
+      cancelled = true;
+      clearTimeout(bootTimer);
+      if (backfillTimer) clearTimeout(backfillTimer);
+      if (unsubMessages) unsubMessages();
+      if (unsubNotifs) unsubNotifs();
+    };
   }, [currentUser?.id]);
 
   useEffect(() => {
     let unmounted = false;
+    let unsubscribeAuth: (() => void) | null = null;
     (window as any).__NEXT_APP_MOUNTED = true;
 
     // Hard failsafe: never keep the router blocked on Loading Next... for more than 1.5s on slow BD carriers
@@ -1341,44 +1436,6 @@ const App: React.FC = () => {
         setLoadingAuth(false);
       }
     }, 1500);
-
-    const handleRedirectResult = async () => {
-      try {
-        const result = await withTimeout(getRedirectResult(auth), 4000, null as any);
-        if (result && result.user) {
-          const userDoc = await withTimeout(getDoc(doc(db, 'profiles', result.user.uid)), 3500, null as any);
-          if (!userDoc || !userDoc.exists()) {
-            const emailBase = result.user.email?.split('@')[0] || result.user.uid.substring(0, 8);
-            const uniqueUsername = await withTimeout(ensureUniqueUsername(emailBase, result.user.uid), 2500, emailBase);
-            const bio = await withTimeout(generateBio(uniqueUsername), 2500, 'Exploring Next.');
-            const newProfile = {
-               username: uniqueUsername,
-               display_name: result.user.displayName || uniqueUsername,
-               email: result.user.email,
-               bio: bio,
-               avatar_url: result.user.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${uniqueUsername}`,
-               created_at: new Date().toISOString()
-            };
-            try {
-              await withTimeout(setDoc(doc(db, 'profiles', result.user.uid), newProfile), 3000, undefined as any);
-            } catch (_) {}
-            const fullProfile = { id: result.user.uid, ...newProfile };
-            syncProfileToSupabase(fullProfile).catch(() => {});
-            cacheUserInDexie(fullProfile).catch(() => {});
-            if (!unmounted) setCurrentUser(fullProfile as any);
-          } else {
-            const existingProfile = { id: userDoc.id, ...userDoc.data() };
-            syncProfileToSupabase(existingProfile).catch(() => {});
-            cacheUserInDexie(existingProfile).catch(() => {});
-            if (!unmounted) setCurrentUser(existingProfile as any);
-          }
-        }
-      } catch (err) {
-        console.error("Redirect auth error:", err);
-      }
-    };
-    
-    handleRedirectResult();
 
     const handleReinstallForceLogout = () => {
       reinstallLogoutPendingRef.current = false;
@@ -1391,40 +1448,107 @@ const App: React.FC = () => {
       enforceFreshLoginAfterReinstall().catch(() => {});
     }
 
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      if (reinstallLogoutPendingRef.current && !isAutoLoginOnReinstallEnabled()) {
-         reinstallLogoutPendingRef.current = false;
-         await enforceFreshLoginAfterReinstall();
-         if (!unmounted) {
-           setCurrentUser(null);
-           setLoadingAuth(false);
-         }
-         return;
-      }
+    // Defer Firebase Auth SDK download until AFTER first UI page paints on cold guest visits!
+    const storedUserExists = Boolean(safeGetStoredUser());
+    const currentPath = typeof window !== 'undefined' ? window.location.pathname : '/';
+    const needsAuthPromptly = storedUserExists || ['/login', '/register', '/settings', '/messages', '/cinema', '/meet'].some((p) => currentPath.startsWith(p));
+    const authBootDelay = needsAuthPromptly ? 40 : 650;
 
-      if (user) {
-         fetchUserProfile(user.uid);
-      } else {
-         const savedUser = safeGetStoredUser();
-         if (savedUser) {
-           setCurrentUser(savedUser);
-         } else {
-           setCurrentUser(null);
-         }
-         setLoadingAuth(false);
+    const authBootTimer = setTimeout(async () => {
+      if (unmounted) return;
+      try {
+        const [{ auth, db }, { onAuthStateChanged, getRedirectResult }, { doc, getDoc, setDoc }] = await Promise.all([
+          import('@/lib/firebase'),
+          import('firebase/auth'),
+          import('firebase/firestore'),
+        ]);
+        if (unmounted) return;
+
+        const handleRedirectResult = async () => {
+          try {
+            const result = await withTimeout(getRedirectResult(auth), 4000, null as any);
+            if (result && result.user) {
+              const userDoc = await withTimeout(getDoc(doc(db, 'profiles', result.user.uid)), 3500, null as any);
+              const { syncProfileToSupabase, ensureUniqueUsername, cacheUserInDexie } = await import('@/lib/profileSync');
+              if (!userDoc || !userDoc.exists()) {
+                const emailBase = result.user.email?.split('@')[0] || result.user.uid.substring(0, 8);
+                const uniqueUsername = await withTimeout(ensureUniqueUsername(emailBase, result.user.uid), 2500, emailBase);
+                const { generateBio } = await import('@/services/geminiService');
+                const bio = await withTimeout(generateBio(uniqueUsername), 2500, 'Exploring Next.');
+                const newProfile = {
+                   username: uniqueUsername,
+                   display_name: result.user.displayName || uniqueUsername,
+                   email: result.user.email,
+                   bio: bio,
+                   avatar_url: result.user.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${uniqueUsername}`,
+                   created_at: new Date().toISOString()
+                };
+                try {
+                  await withTimeout(setDoc(doc(db, 'profiles', result.user.uid), newProfile), 3000, undefined as any);
+                } catch (_) {}
+                const fullProfile = { id: result.user.uid, ...newProfile };
+                syncProfileToSupabase(fullProfile).catch(() => {});
+                cacheUserInDexie(fullProfile).catch(() => {});
+                if (!unmounted) setCurrentUser(fullProfile as any);
+              } else {
+                const existingProfile = { id: userDoc.id, ...userDoc.data() };
+                syncProfileToSupabase(existingProfile).catch(() => {});
+                cacheUserInDexie(existingProfile).catch(() => {});
+                if (!unmounted) setCurrentUser(existingProfile as any);
+              }
+            }
+          } catch (err) {
+            console.error("Redirect auth error:", err);
+          }
+        };
+
+        handleRedirectResult();
+
+        unsubscribeAuth = onAuthStateChanged(auth, async (user) => {
+          if (reinstallLogoutPendingRef.current && !isAutoLoginOnReinstallEnabled()) {
+             reinstallLogoutPendingRef.current = false;
+             await enforceFreshLoginAfterReinstall();
+             if (!unmounted) {
+               setCurrentUser(null);
+               setLoadingAuth(false);
+             }
+             return;
+          }
+
+          if (user) {
+             fetchUserProfile(user.uid);
+          } else {
+             const savedUser = safeGetStoredUser();
+             if (savedUser) {
+               setCurrentUser(savedUser);
+             } else {
+               setCurrentUser(null);
+             }
+             setLoadingAuth(false);
+          }
+        });
+      } catch (err) {
+        console.warn('Deferred Firebase Auth boot skipped/failed:', err);
+        if (!unmounted) setLoadingAuth(false);
       }
-    });
+    }, authBootDelay);
 
     return () => {
       unmounted = true;
       clearTimeout(authUnlockTimer);
+      clearTimeout(authBootTimer);
       window.removeEventListener('next_force_logout_reinstall', handleReinstallForceLogout);
-      unsubscribe();
+      if (unsubscribeAuth) unsubscribeAuth();
     };
   }, []);
 
   const fetchUserProfile = async (userId: string) => {
     try {
+      const [{ localDB, getBase64Image }, { syncProfileToSupabase, ensureUniqueUsername, fetchProfileSmart, cacheUserInDexie }] = await Promise.all([
+        import('@/lib/dexie'),
+        import('@/lib/profileSync'),
+      ]);
+
       // 1. Strict Local-Lock Rule: Check Dexie first (with 1.5s safety timeout)
       const localUser = await withTimeout(localDB.users.get(userId), 1500, undefined);
       if (localUser) {
@@ -1441,6 +1565,11 @@ const App: React.FC = () => {
 
       // Immediately prefer Supabase smart fetch (backed by resilient proxy fallback!) first if Firestore stalls
       let data: any = await withTimeout(fetchProfileSmart(userId), 4500, null);
+
+      const [{ auth, db }, { doc, getDoc }] = await Promise.all([
+        import('@/lib/firebase'),
+        import('firebase/firestore'),
+      ]);
 
       if (!data) {
         for (let attempts = 0; attempts < 2; attempts++) {
@@ -1478,7 +1607,6 @@ const App: React.FC = () => {
           setCurrentUser(parsedSaved);
           return;
         }
-        // If no local storage matches, create user from Firebase Auth and sync to Supabase
         if (auth.currentUser) {
           const emailBase = auth.currentUser.email?.split('@')[0] || userId.substring(0, 8);
           const uniqueUsername = await ensureUniqueUsername(emailBase, userId);

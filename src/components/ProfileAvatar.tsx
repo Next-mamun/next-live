@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
 import { localDB } from '@/lib/dexie';
-import { fetchProfileSmart } from '@/lib/profileSync';
 import { optimizeCloudinaryUrl } from '@/lib/utils';
 
 interface ProfileAvatarProps {
@@ -46,6 +45,7 @@ export const ProfileAvatar: React.FC<ProfileAvatarProps> = ({ userId, defaultAva
 
       // 2. Fetch from Supabase first (with Firestore fallback + auto-sync)
       try {
+        const { fetchProfileSmart } = await import('@/lib/profileSync');
         const data = await fetchProfileSmart(userId);
         if (data) {
           const avatarUrl = data.avatar_url || data.avatar || '';

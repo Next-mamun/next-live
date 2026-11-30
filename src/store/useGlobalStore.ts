@@ -2,13 +2,7 @@ import { localDB } from "@/lib/dexie";
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { idbStorage } from './idbStorage';
-import { db } from '@/lib/firebase';
-import { collection, query, where, onSnapshot, orderBy, limit, getDocs, getDocsFromServer, getDoc, doc, startAfter, or } from 'firebase/firestore';
 import { toast } from 'sonner';
-import { clearDBFallback, getActiveDB, switchDB } from '@/lib/dbHelper';
-import { supabase } from '@/lib/supabase';
-import { playNotificationSound, showNotification, showInAppNotificationToast, isMessageAlertsEnabled, isMentionAlertsEnabled } from '@/services/notificationService';
-import { fetchProfileSmart, fetchProfilesBatchSmart, migrateUserMessagesOnce } from '@/lib/profileSync';
 import { getSafeMessagePreview, isChatMuted } from '@/lib/utils';
 
 interface Post {
@@ -131,6 +125,13 @@ const handleIncomingMessageNotification = async (
   if (msg.sender_id === currentUserId || msg.receiver_id !== currentUserId) return;
   if (msg.is_read) return;
   if (isChatMuted(msg.sender_id)) return;
+
+  const {
+    playNotificationSound,
+    showNotification,
+    showInAppNotificationToast,
+    isMessageAlertsEnabled,
+  } = await import('@/services/notificationService');
   if (!isMessageAlertsEnabled()) return;
 
   const msgTime = msg.created_at ? new Date(msg.created_at).getTime() : Date.now();
@@ -160,6 +161,7 @@ const handleIncomingMessageNotification = async (
         senderUsername = cached.username;
         senderAvatar = cached.avatar_url || cached.avatar;
       } else {
+        const { fetchProfileSmart } = await import('@/lib/profileSync');
         const p = await fetchProfileSmart(msg.sender_id);
         if (p) {
           senderName = p.display_name || p.name || (p.username ? `@${p.username}` : 'User');
@@ -287,6 +289,7 @@ export const useGlobalStore = create<GlobalState>()(
               } catch {}
             }
 
+            const { clearDBFallback, getActiveDB, switchDB } = await import('@/lib/dbHelper');
             const activeDB = getActiveDB();
             let fetchedDocs: any[] = [];
             let usedDB: 'firebase' | 'supabase' = activeDB;
@@ -295,6 +298,10 @@ export const useGlobalStore = create<GlobalState>()(
             const fetchLimit = loadMore ? FEED_PAGE_SIZE : INITIAL_FEED_POOL;
 
             const fetchFromFirebase = async () => {
+              const [{ db }, { collection, query, orderBy, limit, getDocs, getDocsFromServer, startAfter }] = await Promise.all([
+                import('@/lib/firebase'),
+                import('firebase/firestore'),
+              ]);
               if (!loadMore) {
                 lastFirebaseFeedDoc = null;
                 firebaseFeedOrderSupported = true;
@@ -328,6 +335,7 @@ export const useGlobalStore = create<GlobalState>()(
             };
 
             const fetchFromSupabase = async () => {
+              const { supabase } = await import('@/lib/supabase');
               let supaQuery = supabase.from('posts').select('*').order('created_at', { ascending: false }).limit(fetchLimit);
               if (loadMore && feedPosts.length > 0) {
                 const lastPost = feedPosts[feedPosts.length - 1];
@@ -423,6 +431,7 @@ export const useGlobalStore = create<GlobalState>()(
             let backgroundProfilePromise: Promise<Map<string, any>> | null = null;
 
             if (missingUserIds.length > 0) {
+              const { fetchProfilesBatchSmart } = await import('@/lib/profileSync');
               backgroundProfilePromise = fetchProfilesBatchSmart(missingUserIds).catch(() => new Map<string, any>());
               try {
                 // Wait up to 2.5s for batch profiles, then render posts immediately even if network is slow
@@ -573,11 +582,12 @@ export const useGlobalStore = create<GlobalState>()(
         initialMessageLoad = true;
         let cancelled = false;
         let activeGlobalChannel: any = null;
+        let supabaseRef: any = null;
 
         const cleanup = () => {
           cancelled = true;
-          if (activeGlobalChannel) {
-            supabase.removeChannel(activeGlobalChannel);
+          if (activeGlobalChannel && supabaseRef) {
+            supabaseRef.removeChannel(activeGlobalChannel);
             activeGlobalChannel = null;
           }
           messageUnsub = null;
@@ -593,6 +603,13 @@ export const useGlobalStore = create<GlobalState>()(
             const unread = countUnreadMessages(localMsgs, userId);
             set({ messages: localMsgs, unreadMessagesCount: unread });
           }
+
+          const [{ supabase }, { migrateUserMessagesOnce }] = await Promise.all([
+            import('@/lib/supabase'),
+            import('@/lib/profileSync'),
+          ]);
+          if (cancelled) return;
+          supabaseRef = supabase;
 
           // 2. Fetch initial messages 100% from Supabase (1:1 + groups user belongs to)
           const fetchInitialMessages = async () => {
@@ -744,141 +761,155 @@ export const useGlobalStore = create<GlobalState>()(
       initNotificationListener: (userId: string) => {
         if (notifUnsub) return notifUnsub;
 
-        // Query notifications by user_id without composite index requirements
-        const qNotifs = query(
-          collection(db, 'notifications'),
-          where('user_id', '==', userId),
-          limit(50)
-        );
+        let cancelled = false;
+        let firestoreNotifUnsub: (() => void) | null = null;
+        let deletedUnsub: (() => void) | null = null;
 
-        let initialNotifLoad = true;
-        notifUnsub = onSnapshot(qNotifs, (snapshot) => {
-          const rawDocs = snapshot.docs.map(document => ({ id: document.id, ...document.data() })) as Notification[];
-          const notifs = rawDocs.sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
-          const unread = notifs.filter(n => n.is_read === false).length;
-          set({ notifications: notifs, unreadNotificationsCount: unread });
-
-          if (initialNotifLoad) {
-            initialNotifLoad = false;
-            return;
-          }
-
-          snapshot.docChanges().forEach(async (change) => {
-            if (change.type === 'added') {
-              const n = change.doc.data() as any;
-              if (n.is_read) return;
-
-              const notifTime = n.created_at ? new Date(n.created_at).getTime() : Date.now();
-              if (Math.abs(Date.now() - notifTime) > 15 * 60 * 1000) return;
-
-              let senderName = n.sender_name;
-              let senderUsername = n.sender_username;
-              let senderAvatar = n.sender_avatar;
-
-              if (!senderName && n.sender_id) {
-                try {
-                  const pData = await fetchProfileSmart(n.sender_id);
-                  if (pData) {
-                    senderName = pData.display_name || pData.name || (pData.username ? `@${pData.username}` : 'User');
-                    senderUsername = pData.username;
-                    senderAvatar = pData.avatar_url || pData.avatar;
-                  }
-                } catch (e) {}
-              }
-
-              senderName = senderName || 'User';
-              const usernameTag = (senderUsername && senderUsername !== n.sender_id) ? ` (@${senderUsername})` : '';
-              let title = `${senderName}${usernameTag}`;
-              let body = 'interacted with you';
-              let targetUrl = '/';
-
-              if (n.type === 'message') {
-                if (isChatMuted(n.sender_id) || !isMessageAlertsEnabled()) return;
-                body = getSafeMessagePreview(n);
-                targetUrl = `/messages?user=${n.sender_id}`;
-              } else if (n.type === 'mention') {
-                if (!isMentionAlertsEnabled()) return;
-                body = n.content ? `mentioned you: "${n.content.slice(0, 35)}..."` : 'mentioned you in a post';
-                targetUrl = n.post_id ? `/post/${n.post_id}` : '/';
-              } else if (n.type === 'like') {
-                body = 'liked your post';
-                targetUrl = n.post_id ? `/post/${n.post_id}` : '/';
-              } else if (n.type === 'comment') {
-                body = n.content ? `commented: "${n.content.slice(0, 35)}..."` : 'commented on your post';
-                targetUrl = n.post_id ? `/post/${n.post_id}` : '/';
-              } else if (n.type === 'friend_request') {
-                body = 'sent you a friend request';
-                targetUrl = '/friends';
-              } else if (n.type === 'friend_accept') {
-                body = 'accepted your friend request';
-                targetUrl = '/friends';
-              }
-
-              // Only show if user isn't actively chatting with this user right now
-              const { isChatOpen, activeChatId } = get();
-              if (n.type === 'message' && isChatOpen && activeChatId === n.sender_id) {
-                playNotificationSound();
-                return;
-              }
-
-              playNotificationSound();
-
-              showNotification(title, {
-                body,
-                icon: senderAvatar || '/favicon.ico',
-                data: { url: targetUrl, type: n.type, sender_id: n.sender_id }
-              });
-
-              showInAppNotificationToast({
-                title,
-                body,
-                avatar: senderAvatar,
-                url: targetUrl,
-                type: n.type,
-                senderId: n.sender_id,
-                dedupeKey: n.notif_id ? `msg_${n.notif_id}` : `notif_${change.doc.id}`
-              });
-            }
-          });
-        }, (error) => {
-          console.warn("Notifications snapshot listener error (handled):", error?.message || error);
-        });
-
-        // Module 2: Global Delete & Cache Invalidation Engine (Real-Time Active Client Removal)
-        const qDeleted = query(collection(db, 'deleted_posts'), limit(20));
-        const deletedUnsub = onSnapshot(qDeleted, (snapshot) => {
-          snapshot.docChanges().forEach(change => {
-            if (change.type === 'added') {
-              const deletedId = change.doc.id; // Using doc.id as the postId, or change.doc.data().postId
-              const data = change.doc.data();
-              const targetId = data.postId || deletedId;
-              
-              // 1. Delete from IndexedDB
-              import('@/lib/dexie').then(({ localDB }) => {
-                localDB.feed_videos.delete(targetId);
-                localDB.posts.delete(targetId);
-              });
-              
-              // 2. Update UI
-              set(state => ({
-                feedPosts: state.feedPosts.filter(p => p.id !== targetId),
-                deletedPostIds: [...new Set([...(state.deletedPostIds || []), targetId])]
-              }));
-            }
-          });
-        }, (error) => {
-          console.warn("Deleted posts snapshot listener error (handled):", error?.message || error);
-        });
-
-        return () => {
-          if (notifUnsub) {
-            notifUnsub();
-            notifUnsub = null;
+        const cleanup = () => {
+          cancelled = true;
+          if (firestoreNotifUnsub) {
+            firestoreNotifUnsub();
+            firestoreNotifUnsub = null;
           }
           if (deletedUnsub) {
             deletedUnsub();
+            deletedUnsub = null;
           }
+          notifUnsub = null;
         };
+        notifUnsub = cleanup;
+
+        Promise.all([
+          import('@/lib/firebase'),
+          import('firebase/firestore'),
+          import('@/services/notificationService'),
+          import('@/lib/profileSync'),
+        ]).then(([{ db }, { collection, query, where, onSnapshot, limit }, notifSvc, { fetchProfileSmart }]) => {
+          if (cancelled) return;
+
+          const qNotifs = query(
+            collection(db, 'notifications'),
+            where('user_id', '==', userId),
+            limit(50)
+          );
+
+          let initialNotifLoad = true;
+          firestoreNotifUnsub = onSnapshot(qNotifs, (snapshot) => {
+            const rawDocs = snapshot.docs.map(document => ({ id: document.id, ...document.data() })) as Notification[];
+            const notifs = rawDocs.sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
+            const unread = notifs.filter(n => n.is_read === false).length;
+            set({ notifications: notifs, unreadNotificationsCount: unread });
+
+            if (initialNotifLoad) {
+              initialNotifLoad = false;
+              return;
+            }
+
+            snapshot.docChanges().forEach(async (change) => {
+              if (change.type === 'added') {
+                const n = change.doc.data() as any;
+                if (n.is_read) return;
+
+                const notifTime = n.created_at ? new Date(n.created_at).getTime() : Date.now();
+                if (Math.abs(Date.now() - notifTime) > 15 * 60 * 1000) return;
+
+                let senderName = n.sender_name;
+                let senderUsername = n.sender_username;
+                let senderAvatar = n.sender_avatar;
+
+                if (!senderName && n.sender_id) {
+                  try {
+                    const pData = await fetchProfileSmart(n.sender_id);
+                    if (pData) {
+                      senderName = pData.display_name || pData.name || (pData.username ? `@${pData.username}` : 'User');
+                      senderUsername = pData.username;
+                      senderAvatar = pData.avatar_url || pData.avatar;
+                    }
+                  } catch (e) {}
+                }
+
+                senderName = senderName || 'User';
+                const usernameTag = (senderUsername && senderUsername !== n.sender_id) ? ` (@${senderUsername})` : '';
+                let title = `${senderName}${usernameTag}`;
+                let body = 'interacted with you';
+                let targetUrl = '/';
+
+                if (n.type === 'message') {
+                  if (isChatMuted(n.sender_id) || !notifSvc.isMessageAlertsEnabled()) return;
+                  body = getSafeMessagePreview(n);
+                  targetUrl = `/messages?user=${n.sender_id}`;
+                } else if (n.type === 'mention') {
+                  if (!notifSvc.isMentionAlertsEnabled()) return;
+                  body = n.content ? `mentioned you: "${n.content.slice(0, 35)}..."` : 'mentioned you in a post';
+                  targetUrl = n.post_id ? `/post/${n.post_id}` : '/';
+                } else if (n.type === 'like') {
+                  body = 'liked your post';
+                  targetUrl = n.post_id ? `/post/${n.post_id}` : '/';
+                } else if (n.type === 'comment') {
+                  body = n.content ? `commented: "${n.content.slice(0, 35)}..."` : 'commented on your post';
+                  targetUrl = n.post_id ? `/post/${n.post_id}` : '/';
+                } else if (n.type === 'friend_request') {
+                  body = 'sent you a friend request';
+                  targetUrl = '/friends';
+                } else if (n.type === 'friend_accept') {
+                  body = 'accepted your friend request';
+                  targetUrl = '/friends';
+                }
+
+                const { isChatOpen, activeChatId } = get();
+                if (n.type === 'message' && isChatOpen && activeChatId === n.sender_id) {
+                  notifSvc.playNotificationSound();
+                  return;
+                }
+
+                notifSvc.playNotificationSound();
+
+                notifSvc.showNotification(title, {
+                  body,
+                  icon: senderAvatar || '/favicon.ico',
+                  data: { url: targetUrl, type: n.type, sender_id: n.sender_id }
+                });
+
+                notifSvc.showInAppNotificationToast({
+                  title,
+                  body,
+                  avatar: senderAvatar,
+                  url: targetUrl,
+                  type: n.type,
+                  senderId: n.sender_id,
+                  dedupeKey: n.notif_id ? `msg_${n.notif_id}` : `notif_${change.doc.id}`
+                });
+              }
+            });
+          }, (error) => {
+            console.warn("Notifications snapshot listener error (handled):", error?.message || error);
+          });
+
+          const qDeleted = query(collection(db, 'deleted_posts'), limit(20));
+          deletedUnsub = onSnapshot(qDeleted, (snapshot) => {
+            snapshot.docChanges().forEach(change => {
+              if (change.type === 'added') {
+                const deletedId = change.doc.id;
+                const data = change.doc.data();
+                const targetId = data.postId || deletedId;
+                
+                import('@/lib/dexie').then(({ localDB }) => {
+                  localDB.feed_videos.delete(targetId);
+                  localDB.posts.delete(targetId);
+                });
+                
+                set(state => ({
+                  feedPosts: state.feedPosts.filter(p => p.id !== targetId),
+                  deletedPostIds: [...new Set([...(state.deletedPostIds || []), targetId])]
+                }));
+              }
+            });
+          }, (error) => {
+            console.warn("Deleted posts snapshot listener error (handled):", error?.message || error);
+          });
+        }).catch(() => {});
+
+        return cleanup;
       },
 
       clearStore: () => {
