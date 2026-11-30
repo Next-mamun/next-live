@@ -15,7 +15,6 @@ const CameraCapture = lazy(() => import('@/components/MediaTools').then(m => ({ 
 const MediaEditor = lazy(() => import('@/components/MediaTools').then(m => ({ default: m.MediaEditor })));
 
 import PostCard from '@/components/PostCard';
-import AdSenseAd from '@/components/AdSenseAd';
 import { getPosterUrl, optimizeCloudinaryUrl, parseDate } from '@/lib/utils';
 
 import { useUpload } from '@/contexts/UploadContext';
@@ -640,26 +639,36 @@ const Feed: React.FC = () => {
       </div>
 
       {!currentUser && (
-        <div className="bg-gradient-to-r from-blue-600 to-indigo-600 rounded-2xl p-4 text-white shadow-lg mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 animate-in fade-in duration-300">
-          <div>
-            <p className="font-extrabold text-base sm:text-lg">Welcome to Next!</p>
-            <p className="text-xs sm:text-sm text-blue-100 mt-0.5">Explore posts, watch reels, or join to connect and share.</p>
+        <section className="bg-gradient-to-r from-blue-600 to-indigo-600 rounded-2xl p-4 sm:p-5 text-white shadow-lg mb-2 flex flex-col gap-3.5 animate-in fade-in duration-300">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
+            <div>
+              <h1 className="font-extrabold text-lg sm:text-xl tracking-tight">Welcome to Next (Next Nexto)</h1>
+              <p className="text-xs sm:text-sm text-blue-100 mt-0.5">Free social network with Cinema watch parties, encrypted Meet, Inbox, Nexto AI, Friends &amp; Lab.</p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <Link
+                to="/login"
+                className="bg-white text-[#1877F2] font-black text-xs sm:text-sm px-4 py-2 rounded-xl shadow-md hover:bg-blue-50 transition-all active:scale-95 text-center"
+              >
+                Log In
+              </Link>
+              <Link
+                to="/register"
+                className="bg-white/15 hover:bg-white/25 text-white border border-white/30 font-black text-xs sm:text-sm px-4 py-2 rounded-xl transition-all active:scale-95 text-center"
+              >
+                Sign Up
+              </Link>
+            </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <Link
-              to="/login"
-              className="bg-white text-[#1877F2] font-black text-xs sm:text-sm px-4 py-2 rounded-xl shadow-md hover:bg-blue-50 transition-all active:scale-95 text-center"
-            >
-              Log In
-            </Link>
-            <Link
-              to="/register"
-              className="bg-white/15 hover:bg-white/25 text-white border border-white/30 font-black text-xs sm:text-sm px-4 py-2 rounded-xl transition-all active:scale-95 text-center"
-            >
-              Sign Up
-            </Link>
-          </div>
-        </div>
+          <nav aria-label="Explore Next" className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/15 text-xs font-bold">
+            <Link to="/lab" className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 transition-colors">Lab</Link>
+            <Link to="/nexto" className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 transition-colors">Nexto</Link>
+            <Link to="/friends" className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 transition-colors">Friends</Link>
+            <Link to="/messages" className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 transition-colors">Inbox</Link>
+            <Link to="/cinema" className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 transition-colors">Cinema</Link>
+            <Link to="/meet" className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 transition-colors">Meet</Link>
+          </nav>
+        </section>
       )}
 
       {currentUser && (
@@ -931,12 +940,6 @@ const Feed: React.FC = () => {
                   post={post} 
                   onObserve={handleObserve}
                 />
-                {(index + 1) % 5 === 0 && (
-                  <AdSenseAd 
-                    key={`ad-${post.id}-${Math.floor((index + 1) / 5) % 2 === 1 ? 'infeed' : 'display'}`}
-                    slotType={Math.floor((index + 1) / 5) % 2 === 1 ? 'infeed' : 'display'} 
-                  />
-                )}
               </div>
             ))}
             {visibleCount < filteredPosts.length && (
@@ -1027,6 +1030,19 @@ const Feed: React.FC = () => {
           />
         </Suspense>
       )}
+      <footer className="mt-6 pt-4 border-t border-gray-200 dark:border-gray-800 text-center text-xs text-gray-500 dark:text-gray-400">
+        <nav aria-label="Next Sections" className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1.5 font-semibold">
+          <Link to="/lab" className="hover:text-[#1877F2] hover:underline">Lab</Link>
+          <Link to="/nexto" className="hover:text-[#1877F2] hover:underline">Nexto</Link>
+          <Link to="/friends" className="hover:text-[#1877F2] hover:underline">Friends</Link>
+          <Link to="/messages" className="hover:text-[#1877F2] hover:underline">Inbox</Link>
+          <Link to="/cinema" className="hover:text-[#1877F2] hover:underline">Cinema</Link>
+          <Link to="/meet" className="hover:text-[#1877F2] hover:underline">Meet</Link>
+          <Link to="/features" className="hover:text-[#1877F2] hover:underline">Features</Link>
+          <Link to="/child-safety" className="hover:text-[#1877F2] hover:underline">Child Safety</Link>
+        </nav>
+        <p className="mt-2 text-[11px] text-gray-400">Next (Next Nexto) · Engineered by Abdullah Al Mamun (ceoofnext)</p>
+      </footer>
     </div>
   );
 };

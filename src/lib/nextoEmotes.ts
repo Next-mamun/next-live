@@ -1,3 +1,21 @@
+export type NextoRobotMode = '3d' | '2d';
+export const DEFAULT_ROBOT_MODE: NextoRobotMode = '3d';
+
+export const MIN_ROBOT_BRIGHTNESS = 60;
+export const MAX_ROBOT_BRIGHTNESS = 155;
+export const DEFAULT_ROBOT_BRIGHTNESS = MAX_ROBOT_BRIGHTNESS;
+
+export function getCachedNextoPosterSync(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const cached = window.localStorage?.getItem('nexto_3d_poster_v1');
+    if (cached && cached.startsWith('data:image/')) {
+      return cached;
+    }
+  } catch {}
+  return null;
+}
+
 export type NextoEmoteCategory =
   | 'greetings'
   | 'acrobatics'

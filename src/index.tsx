@@ -30,9 +30,10 @@ const handleTopLevelChunkFailure = async (err: any) => {
 
     console.warn("⚠️ [Deploy Recovery] Chunk load failure intercepted. Cleaning transient script cache...", msg);
     const reloadKey = 'chunk_reload_lock_root';
-    const lastReload = Number(sessionStorage.getItem(reloadKey) || '0');
+    let lastReload = 0;
+    try { lastReload = Number(sessionStorage.getItem(reloadKey) || '0'); } catch (_) {}
     if (Date.now() - lastReload > 15000) {
-      sessionStorage.setItem(reloadKey, String(Date.now()));
+      try { sessionStorage.setItem(reloadKey, String(Date.now())); } catch (_) {}
       if ('caches' in window) {
         try {
           const names = await caches.keys();
@@ -99,9 +100,11 @@ const persister = createAsyncStoragePersister({
 });
 
 // Request persistent storage so Dexie / IndexedDB data is never purged on restart
-if (typeof navigator !== 'undefined' && navigator.storage && navigator.storage.persist) {
-  navigator.storage.persist().catch(() => {});
-}
+try {
+  if (typeof navigator !== 'undefined' && navigator.storage && typeof navigator.storage.persist === 'function') {
+    navigator.storage.persist().catch(() => {});
+  }
+} catch (_) {}
 
 import {
   checkRelatedAppsForUninstall,
@@ -140,26 +143,33 @@ if (isStandaloneMode()) {
 // Expose queryClient globally
 (window as any).queryClient = queryClient;
 
-// 3. Register PWA service worker without blind forced mid-session reload
-registerSW({
-  onNeedRefresh() {
-    console.log("New version available; notifying OTAUpdateBanner without forced reload.");
-    window.dispatchEvent(new CustomEvent('next_sw_updated'));
-  },
-  onOfflineReady() {
-    console.log('App is ready to work offline');
-  },
-});
+// 3. Register PWA service worker safely without blind forced mid-session reload
+try {
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && navigator.serviceWorker) {
+    registerSW({
+      onNeedRefresh() {
+        console.log("New version available; notifying OTAUpdateBanner without forced reload.");
+        window.dispatchEvent(new CustomEvent('next_sw_updated'));
+      },
+      onOfflineReady() {
+        console.log('App is ready to work offline');
+      },
+      onRegisterError(err) {
+        console.warn('SW registration skipped:', err);
+      },
+    });
 
-if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    window.dispatchEvent(new CustomEvent('next_sw_updated'));
-  });
-  navigator.serviceWorker.addEventListener('message', (event) => {
-    if (event.data?.type === 'SW_UPDATED') {
-      window.dispatchEvent(new CustomEvent('next_sw_updated', { detail: { version: event.data.version } }));
-    }
-  });
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      window.dispatchEvent(new CustomEvent('next_sw_updated'));
+    });
+    navigator.serviceWorker.addEventListener('message', (event) => {
+      if (event.data?.type === 'SW_UPDATED') {
+        window.dispatchEvent(new CustomEvent('next_sw_updated', { detail: { version: event.data.version } }));
+      }
+    });
+  }
+} catch (swErr) {
+  console.warn('Service worker unavailable in this browser context:', swErr);
 }
 
 const rootElement = document.getElementById('root');

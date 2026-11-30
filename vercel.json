@@ -45,7 +45,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!api/|\\.well-known/|assets/|playstore/|sw\\.js|workbox-|version\\.json|manifest\\.json|.*\\.glb$).*)",
+      "source": "/((?!api/|\\.well-known/|assets/|playstore/|sw\\.js|registerSW\\.js|workbox-|version\\.json|manifest\\.json|.*\\.glb$).*)",
       "destination": "/index.html"
     }
   ]

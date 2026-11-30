@@ -45,6 +45,35 @@ export default defineConfig(({ mode }) => {
         'import.meta.env.VITE_BUILD_TIME': JSON.stringify(buildTime),
         'import.meta.env.VITE_APP_VERSION': JSON.stringify(autoVersion)
       },
+      build: {
+        target: 'es2020',
+        rollupOptions: {
+          output: {
+            manualChunks(id) {
+              if (id.includes('node_modules')) {
+                if (id.includes('three')) {
+                  return 'vendor-three';
+                }
+                if (id.includes('firebase')) {
+                  return 'vendor-firebase';
+                }
+                if (id.includes('@supabase')) {
+                  return 'vendor-supabase';
+                }
+                if (id.includes('@tanstack') || id.includes('idb-keyval')) {
+                  return 'vendor-query';
+                }
+                if (id.includes('dexie')) {
+                  return 'vendor-dexie';
+                }
+                if (id.includes('lucide-react')) {
+                  return 'vendor-icons';
+                }
+              }
+            }
+          }
+        }
+      },
       resolve: {
         alias: {
           '@': path.resolve(__dirname, './src'),

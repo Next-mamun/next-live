@@ -1,5 +1,5 @@
 import { localDB } from '@/lib/dexie';
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, Suspense, lazy } from 'react';
 import { Link } from 'react-router-dom';
 import { requestNotificationPermission, showNotification } from '@/services/notificationService';
 import { toast } from 'sonner';
@@ -29,7 +29,14 @@ import {
 import { updatePassword, signOut, signInWithEmailAndPassword } from 'firebase/auth';
 import { VerifiedBadge } from '@/components/VerifiedBadge';
 import NextoRobotStatic from '@/components/NextoRobotStatic';
-import NextoRobot3D from '@/components/NextoRobot3D';
+import {
+  safeLocalClear,
+  safeLocalGet,
+  safeLocalSet,
+  safeSessionClear,
+} from '@/lib/utils';
+
+const NextoRobot3D = lazy(() => import('@/components/NextoRobot3D'));
 import {
   AnyNextoEmoteId,
   createDefaultCustomEmote,
@@ -46,7 +53,7 @@ import {
   RobotEmoteBounceStyle,
   RobotEmoteEyeExpression,
   saveCustomNextoEmotes,
-} from '@/lib/nextoModel';
+} from '@/lib/nextoEmotes';
 import { ProfileAvatar } from '@/components/ProfileAvatar';
 import { useContentFilter } from '@/hooks/useContentFilter';
 import ConfirmDialog from '@/components/ConfirmDialog';
@@ -418,12 +425,12 @@ const Settings: React.FC = () => {
   const queryClient = useQueryClient();
   const [savedAccounts, setSavedAccounts] = useState<any[]>(() => {
     try {
-      const saved = localStorage.getItem('next_saved_accounts');
+      const saved = safeLocalGet('next_saved_accounts');
       const parsed = saved ? JSON.parse(saved) : [];
       if (!Array.isArray(parsed)) return [];
       const scrubbed = parsed.map(({ password: _pwd, ...rest }: any) => rest);
       if (parsed.some((a: any) => a && 'password' in a)) {
-        localStorage.setItem('next_saved_accounts', JSON.stringify(scrubbed));
+        safeLocalSet('next_saved_accounts', JSON.stringify(scrubbed));
       }
       return scrubbed;
     } catch {
@@ -460,7 +467,7 @@ const Settings: React.FC = () => {
         };
         const updated = [...savedAccounts, newAcc];
         setSavedAccounts(updated);
-        localStorage.setItem('next_saved_accounts', JSON.stringify(updated));
+        safeLocalSet('next_saved_accounts', JSON.stringify(updated));
       } else {
         const existing = savedAccounts[existingIdx];
         if (
@@ -474,7 +481,7 @@ const Settings: React.FC = () => {
               : a
           );
           setSavedAccounts(updated);
-          localStorage.setItem('next_saved_accounts', JSON.stringify(updated));
+          safeLocalSet('next_saved_accounts', JSON.stringify(updated));
         }
       }
     }
@@ -491,41 +498,41 @@ const Settings: React.FC = () => {
   };
 
   const preservePreferenceKeys = () => ({
-    savedTheme: localStorage.getItem('next_media_theme'),
-    savedDesktop: localStorage.getItem('next_media_desktop'),
-    savedNexto: localStorage.getItem('next_media_nexto'),
-    savedRobotMode: localStorage.getItem('next_media_robot_mode'),
-    savedRobotSize: localStorage.getItem('next_media_robot_size'),
-    savedRobotBrightness: localStorage.getItem('next_media_robot_brightness'),
-    savedRobotEmote: localStorage.getItem('next_media_robot_emote'),
-    savedRobotEmoteEnabled: localStorage.getItem('next_media_robot_emote_enabled'),
-    savedKeyboard: localStorage.getItem('saved_keyboard_height'),
-    savedAutoLoginReinstall: localStorage.getItem('next_auto_login_reinstall'),
-    savedPwaInstalled: localStorage.getItem('next_pwa_installed'),
-    savedTextSize: localStorage.getItem('next_media_textsize'),
-    savedMsgAlerts: localStorage.getItem('next_media_msg_alerts'),
-    savedMentionAlerts: localStorage.getItem('next_media_mention_alerts')
+    savedTheme: safeLocalGet('next_media_theme'),
+    savedDesktop: safeLocalGet('next_media_desktop'),
+    savedNexto: safeLocalGet('next_media_nexto'),
+    savedRobotMode: safeLocalGet('next_media_robot_mode'),
+    savedRobotSize: safeLocalGet('next_media_robot_size'),
+    savedRobotBrightness: safeLocalGet('next_media_robot_brightness'),
+    savedRobotEmote: safeLocalGet('next_media_robot_emote'),
+    savedRobotEmoteEnabled: safeLocalGet('next_media_robot_emote_enabled'),
+    savedKeyboard: safeLocalGet('saved_keyboard_height'),
+    savedAutoLoginReinstall: safeLocalGet('next_auto_login_reinstall'),
+    savedPwaInstalled: safeLocalGet('next_pwa_installed'),
+    savedTextSize: safeLocalGet('next_media_textsize'),
+    savedMsgAlerts: safeLocalGet('next_media_msg_alerts'),
+    savedMentionAlerts: safeLocalGet('next_media_mention_alerts')
   });
 
   const restorePreferenceKeys = (p: ReturnType<typeof preservePreferenceKeys>) => {
-    if (p.savedTheme) localStorage.setItem('next_media_theme', p.savedTheme);
-    if (p.savedDesktop) localStorage.setItem('next_media_desktop', p.savedDesktop);
-    if (p.savedNexto) localStorage.setItem('next_media_nexto', p.savedNexto);
-    if (p.savedRobotMode) localStorage.setItem('next_media_robot_mode', p.savedRobotMode);
-    if (p.savedRobotSize) localStorage.setItem('next_media_robot_size', p.savedRobotSize);
+    if (p.savedTheme) safeLocalSet('next_media_theme', p.savedTheme);
+    if (p.savedDesktop) safeLocalSet('next_media_desktop', p.savedDesktop);
+    if (p.savedNexto) safeLocalSet('next_media_nexto', p.savedNexto);
+    if (p.savedRobotMode) safeLocalSet('next_media_robot_mode', p.savedRobotMode);
+    if (p.savedRobotSize) safeLocalSet('next_media_robot_size', p.savedRobotSize);
     if (p.savedRobotBrightness)
-      localStorage.setItem('next_media_robot_brightness', p.savedRobotBrightness);
-    if (p.savedRobotEmote) localStorage.setItem('next_media_robot_emote', p.savedRobotEmote);
+      safeLocalSet('next_media_robot_brightness', p.savedRobotBrightness);
+    if (p.savedRobotEmote) safeLocalSet('next_media_robot_emote', p.savedRobotEmote);
     if (p.savedRobotEmoteEnabled !== null)
-      localStorage.setItem('next_media_robot_emote_enabled', p.savedRobotEmoteEnabled);
-    if (p.savedKeyboard) localStorage.setItem('saved_keyboard_height', p.savedKeyboard);
+      safeLocalSet('next_media_robot_emote_enabled', p.savedRobotEmoteEnabled);
+    if (p.savedKeyboard) safeLocalSet('saved_keyboard_height', p.savedKeyboard);
     if (p.savedAutoLoginReinstall !== null)
-      localStorage.setItem('next_auto_login_reinstall', p.savedAutoLoginReinstall);
-    if (p.savedPwaInstalled !== null) localStorage.setItem('next_pwa_installed', p.savedPwaInstalled);
-    if (p.savedTextSize) localStorage.setItem('next_media_textsize', p.savedTextSize);
-    if (p.savedMsgAlerts !== null) localStorage.setItem('next_media_msg_alerts', p.savedMsgAlerts);
+      safeLocalSet('next_auto_login_reinstall', p.savedAutoLoginReinstall);
+    if (p.savedPwaInstalled !== null) safeLocalSet('next_pwa_installed', p.savedPwaInstalled);
+    if (p.savedTextSize) safeLocalSet('next_media_textsize', p.savedTextSize);
+    if (p.savedMsgAlerts !== null) safeLocalSet('next_media_msg_alerts', p.savedMsgAlerts);
     if (p.savedMentionAlerts !== null)
-      localStorage.setItem('next_media_mention_alerts', p.savedMentionAlerts);
+      safeLocalSet('next_media_mention_alerts', p.savedMentionAlerts);
   };
 
   const confirmSwitchAccount = async (e: React.FormEvent) => {
@@ -573,12 +580,12 @@ const Settings: React.FC = () => {
         });
 
         const prefs = preservePreferenceKeys();
-        localStorage.clear();
-        sessionStorage.clear();
+        safeLocalClear();
+        safeSessionClear();
 
-        localStorage.setItem('next_saved_accounts', JSON.stringify(updatedAccounts));
+        safeLocalSet('next_saved_accounts', JSON.stringify(updatedAccounts));
         restorePreferenceKeys(prefs);
-        localStorage.setItem('next_media_user', JSON.stringify(freshUser));
+        safeLocalSet('next_media_user', JSON.stringify(freshUser));
         setCurrentUser(freshUser as any);
       }
 
@@ -676,12 +683,12 @@ const Settings: React.FC = () => {
       const freshUser = { id: newAcc.id, ...cleanProfile };
       const prefs = preservePreferenceKeys();
 
-      localStorage.clear();
-      sessionStorage.clear();
+      safeLocalClear();
+      safeSessionClear();
 
-      localStorage.setItem('next_saved_accounts', JSON.stringify(updatedList));
+      safeLocalSet('next_saved_accounts', JSON.stringify(updatedList));
       restorePreferenceKeys(prefs);
-      localStorage.setItem('next_media_user', JSON.stringify(freshUser));
+      safeLocalSet('next_media_user', JSON.stringify(freshUser));
       setCurrentUser(freshUser as any);
 
       toast.success(`Account @${resolvedUsername} added and activated!`);
@@ -973,9 +980,13 @@ const Settings: React.FC = () => {
     });
   }, [emoteCategoryFilter, emoteSearchQuery, customEmotes]);
 
-  const [notificationPermission, setNotificationPermission] = useState(
-    typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'denied'
-  );
+  const [notificationPermission, setNotificationPermission] = useState(() => {
+    try {
+      return typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'denied';
+    } catch {
+      return 'denied';
+    }
+  });
 
   const openCategory = (tabId: string) => {
     setActiveTab(tabId);
@@ -1755,9 +1766,11 @@ const Settings: React.FC = () => {
                           const granted = await requestNotificationPermission();
                           if (granted) {
                             toast.success('Notifications Enabled!');
-                            if ('Notification' in window) {
-                              setNotificationPermission(Notification.permission);
-                            }
+                            try {
+                              if ('Notification' in window) {
+                                setNotificationPermission(Notification.permission);
+                              }
+                            } catch {}
                           } else {
                             toast.error(
                               'Notification permission is blocked. Please allow notifications in your browser settings.'
@@ -2507,7 +2520,7 @@ const Settings: React.FC = () => {
           if (removeAccountTarget) {
             const updated = savedAccounts.filter((a: any) => a.id !== removeAccountTarget.id);
             setSavedAccounts(updated);
-            localStorage.setItem('next_saved_accounts', JSON.stringify(updated));
+            safeLocalSet('next_saved_accounts', JSON.stringify(updated));
             toast.success('Account removed.');
           }
           setRemoveAccountTarget(null);
@@ -2591,14 +2604,16 @@ const Settings: React.FC = () => {
                   {/* Live 3D Preview Stage */}
                   <div className="rounded-2xl border border-blue-200/70 dark:border-blue-900/40 bg-gradient-to-b from-blue-50/70 to-white dark:from-gray-950 dark:to-gray-900 p-3 flex items-center gap-3">
                     <div className="w-[126px] h-[126px] shrink-0 flex items-center justify-center rounded-xl bg-white/80 dark:bg-gray-900/80 border border-gray-100 dark:border-gray-800 overflow-hidden">
-                      <NextoRobot3D
-                        size={122}
-                        brightness={robotBrightness}
-                        activeEmote={draftEmote}
-                        loopEmote={true}
-                        emoteEnabled={true}
-                        animationsEnabled={true}
-                      />
+                      <Suspense fallback={<NextoRobotStatic size={96} />}>
+                        <NextoRobot3D
+                          size={122}
+                          brightness={robotBrightness}
+                          activeEmote={draftEmote}
+                          loopEmote={true}
+                          emoteEnabled={true}
+                          animationsEnabled={true}
+                        />
+                      </Suspense>
                     </div>
                     <div className="flex-1 min-w-0 space-y-2">
                       <div>

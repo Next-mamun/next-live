@@ -5,7 +5,7 @@ import {
   getClientIp,
   isSafeSupabaseProxyPath,
   verifyFirebaseCaller,
-} from './_security';
+} from './_security.js';
 
 const getValidSupabaseUrl = (): string => {
   let raw =

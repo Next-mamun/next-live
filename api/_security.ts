@@ -138,6 +138,10 @@ const ALLOWED_ROUTE_PREFIXES = [
   '/cinema',
   '/meet',
   '/lab',
+  '/nexto',
+  '/features',
+  '/about',
+  '/child-safety',
   '/settings',
 ];
 

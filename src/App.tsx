@@ -17,9 +17,11 @@ import {
   preloadNextoGlbBuffer,
 } from '@/lib/nextoModel';
 
-// Start fetching the 3D Nexto GLB immediately on app boot so the robot appears right away
+// Fetch the 3D Nexto GLB non-blockingly after initial paint so mobile bandwidth stays free for UI
 if (typeof window !== 'undefined') {
-  preloadNextoGlbBuffer().catch(() => {});
+  setTimeout(() => {
+    preloadNextoGlbBuffer().catch(() => {});
+  }, 1200);
 }
 import OTAUpdateBanner from '@/components/OTAUpdateBanner';
 import { UserProfile as User } from '@/types';
@@ -94,23 +96,18 @@ const AuthRouteRedirect: React.FC = () => {
 
 // Note: Chunk loading recovery is handled safely in src/index.tsx with external script & protected-route guards.
 
-// Primary core navigation routes imported directly for instant 0ms switching regardless of Home Feed state
 import Feed from '@/pages/Feed';
-import Messages from '@/pages/Messages';
 import Friends from '@/pages/Friends';
 import Profile from '@/pages/Profile';
 import Notifications from '@/pages/Notifications';
 import CreatePost from '@/pages/CreatePost';
-import Lab from '@/pages/Lab';
-import Cinema from '@/pages/Cinema';
-import Settings from '@/pages/Settings';
 import Login from '@/pages/Login';
 import Register from '@/pages/Register';
 import DeepLinkRouterGuard from '@/components/DeepLinkRouterGuard';
 import { AuthBottomSheet } from '@/components/AuthBottomSheet';
 import { GuestLockedView } from '@/components/GuestLockedView';
 
-// Safe lazy loader for secondary routes
+// Safe lazy loader for secondary heavy routes (Messages, Cinema, Lab, Settings, Reels, Meet)
 const safeLazy = (importFn: () => Promise<any>) =>
   lazy(async () => {
     try {
@@ -134,6 +131,10 @@ const safeLazy = (importFn: () => Promise<any>) =>
     }
   });
 
+const Messages = safeLazy(() => import('@/pages/Messages'));
+const Cinema = safeLazy(() => import('@/pages/Cinema'));
+const Lab = safeLazy(() => import('@/pages/Lab'));
+const Settings = safeLazy(() => import('@/pages/Settings'));
 const Reels = safeLazy(() => import('@/pages/Reels'));
 const Meet = safeLazy(() => import('@/pages/Meet'));
 const ChildSafety = safeLazy(() => import('@/pages/ChildSafety'));
@@ -143,6 +144,10 @@ const Features = safeLazy(() => import('@/pages/Features'));
 export const preloadAppRoute = (route: string) => {
   const clean = route.replace(/^\//, '').split('/')[0];
   switch (clean) {
+    case 'messages': import('@/pages/Messages'); break;
+    case 'cinema': import('@/pages/Cinema'); break;
+    case 'lab': import('@/pages/Lab'); break;
+    case 'settings': import('@/pages/Settings'); break;
     case 'reels': import('@/pages/Reels'); break;
     case 'meet': import('@/pages/Meet'); break;
     case 'features': import('@/pages/Features'); break;

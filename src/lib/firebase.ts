@@ -24,13 +24,17 @@ export const db = initializeFirestore(app, {
 
 // Enable offline persistence & validate initial server connectivity
 if (typeof window !== 'undefined') {
-  enableMultiTabIndexedDbPersistence(db).catch((err) => {
-    if (err.code === 'failed-precondition') {
-      console.warn('Multiple tabs open, persistence can only be enabled in one tab at a time.');
-    } else if (err.code === 'unimplemented') {
-      console.warn('The current browser does not support all of the features required to enable persistence');
-    }
-  });
+  try {
+    enableMultiTabIndexedDbPersistence(db).catch((err) => {
+      if (err?.code === 'failed-precondition') {
+        console.warn('Multiple tabs open, persistence can only be enabled in one tab at a time.');
+      } else if (err?.code === 'unimplemented') {
+        console.warn('The current browser does not support all of the features required to enable persistence');
+      }
+    });
+  } catch (err) {
+    console.warn('IndexedDB persistence unavailable:', err);
+  }
 
   // Non-blocking boot connection probe per Firebase SDK guidelines
   (async function testConnection() {
@@ -49,20 +53,24 @@ export const storage = getStorage(app);
 
 let messagingInstance: any = null;
 if (typeof window !== 'undefined') {
-  isSupported().then((supported) => {
-    if (supported) {
-      messagingInstance = getMessaging(app);
-    }
-  });
+  isSupported()
+    .then((supported) => {
+      if (supported) {
+        messagingInstance = getMessaging(app);
+      }
+    })
+    .catch(() => {});
 }
 
 export const messaging = async () => {
-  if (!messagingInstance && typeof window !== 'undefined') {
+  try {
+    if (!messagingInstance && typeof window !== 'undefined') {
       const supported = await isSupported();
       if (supported) {
-          messagingInstance = getMessaging(app);
+        messagingInstance = getMessaging(app);
       }
-  }
+    }
+  } catch (_) {}
   return messagingInstance;
 };
 

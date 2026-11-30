@@ -10,6 +10,8 @@ export const enhancePostText = async (text: string): Promise<string> => {
       body: JSON.stringify({ text: text.slice(0, 2000) }),
     });
     if (!res.ok) return text;
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (!ct.includes('application/json')) return text;
     const data = await res.json();
     return data.text || text;
   } catch (error) {
@@ -31,6 +33,8 @@ export const generateBio = async (username: string): Promise<string> => {
       body: JSON.stringify({ username: String(username || '').slice(0, 40) }),
     });
     if (!res.ok) return 'Just joined Next!';
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (!ct.includes('application/json')) return 'Just joined Next!';
     const data = await res.json();
     return data.bio || 'Just joined Next!';
   } catch {

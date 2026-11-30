@@ -39,9 +39,9 @@ export async function getFirebaseIdToken(waitMs = 1500): Promise<string | null> 
   }
 }
 
-export async function getAuthHeaders(extra?: Record<string, string>): Promise<Record<string, string>> {
+export async function getAuthHeaders(extra?: Record<string, string>, waitMs = 2000): Promise<Record<string, string>> {
   const headers: Record<string, string> = { ...(extra || {}) };
-  const token = await getFirebaseIdToken(1200);
+  const token = await getFirebaseIdToken(waitMs);
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
   }

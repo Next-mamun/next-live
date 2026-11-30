@@ -6,15 +6,19 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <link rel="preload" href="/nexto-final.glb" as="fetch" crossorigin="anonymous" />
-  
   <script>
     // Failsafe White Screen Prevention: Non-blocking immediate watchdog & asset mismatch recovery
     (function() {
       var reloadLockKey = 'next_chunk_reload_lock';
-      var watchdogLockKey = 'next_root_watchdog_tried';
       var isRecovering = false;
       window.__NEXT_APP_MOUNTED = false;
+
+      function safeGetSession(k) {
+        try { return sessionStorage.getItem(k); } catch (_) { return null; }
+      }
+      function safeSetSession(k, v) {
+        try { sessionStorage.setItem(k, v); } catch (_) {}
+      }
 
       function clearSwAndCaches() {
         var tasks = [];
@@ -47,11 +51,11 @@
 
       function triggerFailsafeReload(reason) {
         if (isRecovering || window.__NEXT_APP_MOUNTED) return;
-        var lastReload = Number(sessionStorage.getItem(reloadLockKey) || '0');
-        if (Date.now() - lastReload > 12000) {
+        var lastReload = Number(safeGetSession(reloadLockKey) || '0');
+        if (Date.now() - lastReload > 30000) {
           isRecovering = true;
-          sessionStorage.setItem(reloadLockKey, String(Date.now()));
-          console.warn('⚠️ [White Screen Prevention] Reloading due to asset/chunk error:', reason);
+          safeSetSession(reloadLockKey, String(Date.now()));
+          console.warn('⚠️ [White Screen Prevention] Reloading due to chunk mismatch:', reason);
           clearSwAndCaches().finally(function() {
             window.location.replace(buildBustUrl());
           });
@@ -68,19 +72,11 @@
               });
             }).catch(function() {});
           } catch (_) {}
-        }, 1200);
+        }, 3000);
       }
 
-      // 2. Catch critical bundle load failures before React mounts
+      // 2. Catch critical bundle load failures
       window.addEventListener('error', function(e) {
-        var target = e && e.target;
-        if (target && target.tagName === 'SCRIPT') {
-          var src = target.src || '';
-          if (src.indexOf(window.location.origin) === 0 || src.indexOf('/assets/') > -1 || src.indexOf('/src/') > -1) {
-            triggerFailsafeReload('Script load failed: ' + src);
-            return;
-          }
-        }
         var msg = (e && (e.message || (e.error && e.error.message))) ? String(e.message || e.error.message) : '';
         if (msg.indexOf('dynamically imported module') > -1 || msg.indexOf('Loading chunk') > -1 || msg.indexOf('Importing a module script failed') > -1) {
           triggerFailsafeReload(msg);
@@ -94,21 +90,12 @@
         }
       });
 
-      // 3. Independent White-screen watchdog (NEVER gated behind DOMContentLoaded!)
+      // 3. User-friendly connection watchdog with generous 25s timeout (Never auto-loops)
       setTimeout(function() {
         if (window.__NEXT_APP_MOUNTED) return;
         var root = document.getElementById('root');
         var hasAppContent = root && root.childElementCount > 0 && !document.getElementById('next-boot-splash');
         if (hasAppContent) return;
-
-        var lastWatchdog = Number(sessionStorage.getItem(watchdogLockKey) || '0');
-        if (navigator.onLine && Date.now() - lastWatchdog > 35000) {
-          sessionStorage.setItem(watchdogLockKey, String(Date.now()));
-          clearSwAndCaches().finally(function() {
-            window.location.replace(buildBustUrl());
-          });
-          return;
-        }
 
         if (!root) return;
         var isDark = false;
@@ -131,7 +118,7 @@
             });
           });
         }
-      }, 8000);
+      }, 25000);
     })();
   </script>
   
@@ -530,7 +517,7 @@
         var hash = window.location.hash || '';
         var mm = window.matchMedia;
         var isStandalone = (mm && (mm('(display-mode: standalone)').matches || mm('(display-mode: fullscreen)').matches || mm('(display-mode: minimal-ui)').matches || mm('(display-mode: window-controls-overlay)').matches)) || window.navigator.standalone || (document.referrer && document.referrer.indexOf('android-app://') > -1);
-        var isWebview = Boolean(window.AndroidApp || window.ReactNativeWebView || window.Capacitor || window.cordova || (window.webkit && window.webkit.messageHandlers)) || /Next|wv|WebView|Android.*Version\/|Themes|Appilix|WebIntoApp|Median|GoNative|Sketchware|Kodular|Flutter|next\.isbest|FB_IAB|FBAN|FBAV|Instagram|Line\//i.test(userAgent);
+        var isWebview = Boolean(window.AndroidApp || window.ReactNativeWebView || window.Capacitor || window.cordova || (window.webkit && window.webkit.messageHandlers)) || /Next|wv|WebView|Android.*Version\/|Themes|Appilix|WebIntoApp|Median|GoNative|Sketchware|Kodular|Flutter|next\.isbest|FB_IAB|FBAN|FBAV|Instagram|Line/i.test(userAgent) || (!window.chrome && /Android/i.test(userAgent));
         var intentAttemptKey = 'next_intent_tried_' + path;
         var alreadyTried = false;
         try { alreadyTried = sessionStorage.getItem(intentAttemptKey) === '1'; } catch (_) {}
