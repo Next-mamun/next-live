@@ -3,11 +3,22 @@
     {
       "source": "/(.*)",
       "headers": [
-        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" },
         { "key": "X-Content-Type-Options", "value": "nosniff" },
         { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
         { "key": "Permissions-Policy", "value": "camera=(self), microphone=(self), geolocation=()" },
         { "key": "Strict-Transport-Security", "value": "max-age=31536000; includeSubDomains" }
+      ]
+    },
+    {
+      "source": "/",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
+      ]
+    },
+    {
+      "source": "/index.html",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
       ]
     },
     {
@@ -25,9 +36,36 @@
       ]
     },
     {
+      "source": "/(.*)\\.(png|jpg|jpeg|ico|svg|webp)",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=86400, stale-while-revalidate=604800" }
+      ]
+    },
+    {
       "source": "/(.*)\\.glb",
       "headers": [
         { "key": "Cache-Control", "value": "public, max-age=604800, stale-while-revalidate=86400" }
+      ]
+    },
+    {
+      "source": "/sitemap.xml",
+      "headers": [
+        { "key": "Content-Type", "value": "application/xml; charset=utf-8" },
+        { "key": "Cache-Control", "value": "public, max-age=3600" }
+      ]
+    },
+    {
+      "source": "/robots.txt",
+      "headers": [
+        { "key": "Content-Type", "value": "text/plain; charset=utf-8" },
+        { "key": "Cache-Control", "value": "public, max-age=3600" }
+      ]
+    },
+    {
+      "source": "/manifest.json",
+      "headers": [
+        { "key": "Content-Type", "value": "application/manifest+json; charset=utf-8" },
+        { "key": "Cache-Control", "value": "public, max-age=300" }
       ]
     },
     {
@@ -45,7 +83,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!api/|\\.well-known/|assets/|playstore/|sw\\.js|registerSW\\.js|workbox-|version\\.json|manifest\\.json|.*\\.glb$).*)",
+      "source": "/((?!api/|\\.well-known/|assets/|playstore/|sw\\.js|workbox-|version\\.json|manifest\\.json|robots\\.txt|sitemap\\.xml|google.*\\.html|favicon|apple-touch-icon|pwa-|maskable-icon-|Next-AppLogo|next-app-logo|logo\\.|.*\\.(?:glb|png|jpg|jpeg|svg|ico|webp|xml|txt|json)$).*)",
       "destination": "/index.html"
     }
   ]

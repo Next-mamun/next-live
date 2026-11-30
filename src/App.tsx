@@ -1,10 +1,9 @@
 
-import React, { useState, useEffect, createContext, useContext, Suspense, lazy, useRef } from 'react';
+import React, { useState, useEffect, Suspense, lazy, useRef } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import Navbar from '@/components/Navbar';
 import Sidebar from '@/components/Sidebar';
 import BottomNav from '@/components/BottomNav';
-import NextoRobot from '@/components/NextoRobot';
 import {
   AnyNextoEmoteId,
   DEFAULT_ROBOT_BRIGHTNESS,
@@ -14,15 +13,7 @@ import {
   MAX_ROBOT_BRIGHTNESS,
   MIN_ROBOT_BRIGHTNESS,
   NextoRobotMode,
-  preloadNextoGlbBuffer,
-} from '@/lib/nextoModel';
-
-// Fetch the 3D Nexto GLB non-blockingly after initial paint so mobile bandwidth stays free for UI
-if (typeof window !== 'undefined') {
-  setTimeout(() => {
-    preloadNextoGlbBuffer().catch(() => {});
-  }, 1200);
-}
+} from '@/lib/nextoEmotes';
 import OTAUpdateBanner from '@/components/OTAUpdateBanner';
 import { UserProfile as User } from '@/types';
 import { auth, db } from '@/lib/firebase';
@@ -47,15 +38,43 @@ import {
   setAutoLoginOnReinstallEnabled,
 } from '@/lib/pwaInstallAuth';
 
+const safeLocalGet = (key: string): string | null => {
+  try {
+    return localStorage.getItem(key);
+  } catch (_) {
+    return null;
+  }
+};
+
+const safeLocalSet = (key: string, value: string): void => {
+  try {
+    localStorage.setItem(key, value);
+  } catch (_) {}
+};
+
+const safeSessionGet = (key: string): string | null => {
+  try {
+    return sessionStorage.getItem(key);
+  } catch (_) {
+    return null;
+  }
+};
+
+const safeSessionSet = (key: string, value: string): void => {
+  try {
+    sessionStorage.setItem(key, value);
+  } catch (_) {}
+};
+
 const safeGetStoredUser = (): User | null => {
   try {
-    const saved = localStorage.getItem('next_media_user');
+    const saved = safeLocalGet('next_media_user');
     if (!saved || saved === 'undefined' || saved === 'null') return null;
     const parsed = JSON.parse(saved);
     if (!parsed || typeof parsed !== 'object' || !parsed.id) return null;
     if ('password' in parsed) {
       const { password: _removed, ...clean } = parsed;
-      localStorage.setItem('next_media_user', JSON.stringify(clean));
+      safeLocalSet('next_media_user', JSON.stringify(clean));
       return clean as User;
     }
     return parsed as User;
@@ -96,45 +115,46 @@ const AuthRouteRedirect: React.FC = () => {
 
 // Note: Chunk loading recovery is handled safely in src/index.tsx with external script & protected-route guards.
 
+// Keep Feed eager for instant 0ms Home rendering; lazy-load secondary routes so initial JS stays lightweight across all browsers
 import Feed from '@/pages/Feed';
-import Friends from '@/pages/Friends';
-import Profile from '@/pages/Profile';
-import Notifications from '@/pages/Notifications';
-import CreatePost from '@/pages/CreatePost';
-import Login from '@/pages/Login';
-import Register from '@/pages/Register';
 import DeepLinkRouterGuard from '@/components/DeepLinkRouterGuard';
 import { AuthBottomSheet } from '@/components/AuthBottomSheet';
 import { GuestLockedView } from '@/components/GuestLockedView';
 
-// Safe lazy loader for secondary heavy routes (Messages, Cinema, Lab, Settings, Reels, Meet)
 const safeLazy = (importFn: () => Promise<any>) =>
   lazy(async () => {
     try {
       return await importFn();
     } catch (err: any) {
       console.warn('⚠️ [SafeLazy] Chunk loading failed, auto-cleaning cache and reloading...', err);
-      if ('caches' in window) {
+      if (typeof window !== 'undefined' && 'caches' in window && window.caches) {
         try {
           const names = await caches.keys();
           await Promise.all(names.map(n => caches.delete(n)));
         } catch (_) {}
       }
       const reloadKey = 'safe_lazy_reload_' + window.location.pathname;
-      const lastReload = Number(sessionStorage.getItem(reloadKey) || '0');
+      const lastReload = Number(safeSessionGet(reloadKey) || '0');
       if (Date.now() - lastReload > 10000) {
-        sessionStorage.setItem(reloadKey, String(Date.now()));
+        safeSessionSet(reloadKey, String(Date.now()));
         window.location.reload();
-        return new Promise(() => {}); // Hold execution until reload
+        return new Promise(() => {});
       }
       throw err;
     }
   });
 
+const NextoRobot = safeLazy(() => import('@/components/NextoRobot'));
 const Messages = safeLazy(() => import('@/pages/Messages'));
-const Cinema = safeLazy(() => import('@/pages/Cinema'));
+const Friends = safeLazy(() => import('@/pages/Friends'));
+const Profile = safeLazy(() => import('@/pages/Profile'));
+const Notifications = safeLazy(() => import('@/pages/Notifications'));
+const CreatePost = safeLazy(() => import('@/pages/CreatePost'));
 const Lab = safeLazy(() => import('@/pages/Lab'));
+const Cinema = safeLazy(() => import('@/pages/Cinema'));
 const Settings = safeLazy(() => import('@/pages/Settings'));
+const Login = safeLazy(() => import('@/pages/Login'));
+const Register = safeLazy(() => import('@/pages/Register'));
 const Reels = safeLazy(() => import('@/pages/Reels'));
 const Meet = safeLazy(() => import('@/pages/Meet'));
 const ChildSafety = safeLazy(() => import('@/pages/ChildSafety'));
@@ -145,18 +165,146 @@ export const preloadAppRoute = (route: string) => {
   const clean = route.replace(/^\//, '').split('/')[0];
   switch (clean) {
     case 'messages': import('@/pages/Messages'); break;
-    case 'cinema': import('@/pages/Cinema'); break;
+    case 'friends': import('@/pages/Friends'); break;
+    case 'profile': import('@/pages/Profile'); break;
+    case 'notifications': import('@/pages/Notifications'); break;
+    case 'create-post': import('@/pages/CreatePost'); break;
     case 'lab': import('@/pages/Lab'); break;
+    case 'cinema': import('@/pages/Cinema'); break;
     case 'settings': import('@/pages/Settings'); break;
+    case 'login': import('@/pages/Login'); break;
+    case 'register': import('@/pages/Register'); break;
     case 'reels': import('@/pages/Reels'); break;
     case 'meet': import('@/pages/Meet'); break;
-    case 'features': import('@/pages/Features'); break;
+    case 'features':
+    case 'nexto':
+    case 'about':
+      import('@/pages/Features');
+      break;
     case 'child-safety': import('@/pages/ChildSafety'); break;
   }
 };
 if (typeof window !== 'undefined') {
   (window as any).__preloadAppRoute = preloadAppRoute;
 }
+
+const ROUTE_SEO_META: Array<{
+  match: (path: string) => boolean;
+  title: string;
+  description: string;
+  canonicalPath: (path: string) => string;
+}> = [
+  {
+    match: (p) => p === '/',
+    title: 'Next (Nexto) – High-Tech Social Media, Lab, Cinema & Meet',
+    description: 'Official Next (Nexto) platform at next-nexto.vercel.app. Explore Lab, Nexto AI, Friends, Inbox, Cinema watch parties, and encrypted P2P Meet 100% free.',
+    canonicalPath: () => '/',
+  },
+  {
+    match: (p) => p.startsWith('/lab'),
+    title: 'Lab | Next – Code Runner, Free E-Books & Studio',
+    description: 'Explore Next Lab: offline HTML/CSS/JS code runner, free Bangladesh e-books library, camera studio with filters, and board results.',
+    canonicalPath: () => '/lab',
+  },
+  {
+    match: (p) => p.startsWith('/features') || p.startsWith('/nexto') || p.startsWith('/about'),
+    title: 'Nexto AI & Core Features | Next',
+    description: 'Discover Nexto AI, Sylheti AI, synchronized Cinema watch parties, encrypted Meet, real-time Messenger, and 100% free Cambridge IELTS on Next.',
+    canonicalPath: () => '/features',
+  },
+  {
+    match: (p) => p.startsWith('/friends'),
+    title: 'Friends | Next',
+    description: 'Find and connect with friends, creators, and communities across the Next social network.',
+    canonicalPath: () => '/friends',
+  },
+  {
+    match: (p) => p.startsWith('/messages'),
+    title: 'Inbox | Next Messenger',
+    description: 'Chat in real time with live keystroke typing, voice messages, and view-once private notes on Next Inbox.',
+    canonicalPath: () => '/messages',
+  },
+  {
+    match: (p) => p.startsWith('/cinema'),
+    title: 'Cinema | Next Watch Party',
+    description: 'Watch YouTube videos and movies together in real-time sync with integrated voice and video calls on Next Cinema.',
+    canonicalPath: () => '/cinema',
+  },
+  {
+    match: (p) => p.startsWith('/meet'),
+    title: 'Meet | Next Encrypted Video Calls',
+    description: 'Start or join private peer-to-peer encrypted audio and video meetings with zero central server storage on Next Meet.',
+    canonicalPath: () => '/meet',
+  },
+  {
+    match: (p) => p.startsWith('/reels'),
+    title: 'Reels | Next',
+    description: 'Watch and share short vertical videos and reels on Next.',
+    canonicalPath: () => '/reels',
+  },
+  {
+    match: (p) => p.startsWith('/child-safety'),
+    title: 'Child Safety Policy | Next',
+    description: 'Learn about Next child safety standards, anti-NSFW AI protection, and community moderation policies.',
+    canonicalPath: () => '/child-safety',
+  },
+  {
+    match: (p) => p === '/login',
+    title: 'Log In | Next',
+    description: 'Sign in to your Next account to access your feed, Inbox, Friends, Cinema, Meet, and Lab.',
+    canonicalPath: () => '/login',
+  },
+  {
+    match: (p) => p === '/register',
+    title: 'Create Account | Next',
+    description: 'Join Next for free to connect with friends, watch Cinema together, and use Nexto AI.',
+    canonicalPath: () => '/register',
+  },
+];
+
+const RouteSeo: React.FC = () => {
+  const { pathname } = useLocation();
+
+  useEffect(() => {
+    const base = 'https://next-nexto.vercel.app';
+    const matched = ROUTE_SEO_META.find((r) => r.match(pathname));
+    const title = matched ? matched.title : 'Next (Nexto) – High-Tech Social Media, Lab, Cinema & Meet';
+    const description = matched
+      ? matched.description
+      : 'Official Next (Nexto) platform at next-nexto.vercel.app. Explore Lab, Nexto AI, Friends, Inbox, Cinema watch parties, and encrypted P2P Meet 100% free.';
+    const canonicalUrl = `${base}${matched ? matched.canonicalPath(pathname) : (pathname || '/')}`;
+
+    document.title = title;
+
+    const setMeta = (selector: string, attr: 'name' | 'property', key: string, content: string) => {
+      let el = document.querySelector(selector) as HTMLMetaElement | null;
+      if (!el) {
+        el = document.createElement('meta');
+        el.setAttribute(attr, key);
+        document.head.appendChild(el);
+      }
+      el.setAttribute('content', content);
+    };
+
+    setMeta('meta[name="title"]', 'name', 'title', title);
+    setMeta('meta[name="description"]', 'name', 'description', description);
+    setMeta('meta[property="og:title"]', 'property', 'og:title', title);
+    setMeta('meta[property="og:description"]', 'property', 'og:description', description);
+    setMeta('meta[property="og:url"]', 'property', 'og:url', canonicalUrl);
+    setMeta('meta[name="twitter:title"]', 'name', 'twitter:title', title);
+    setMeta('meta[name="twitter:description"]', 'name', 'twitter:description', description);
+
+    let canonical = document.querySelector('link[rel="canonical"]') as HTMLLinkElement | null;
+    if (!canonical) {
+      canonical = document.createElement('link');
+      canonical.setAttribute('rel', 'canonical');
+      document.head.appendChild(canonical);
+    }
+    canonical.setAttribute('href', canonicalUrl);
+  }, [pathname]);
+
+  return null;
+};
 
 import { useGlobalStore } from '@/store/useGlobalStore';
 import { AuthContext, AuthContextType, ThemeContext, ThemeContextType, useAuth, useTheme } from '@/contexts/AuthContext';
@@ -638,6 +786,7 @@ const AppLayout: React.FC = () => {
               <Route path="/reels/:id" element={<Reels />} />
               <Route path="/lab" element={<Lab />} />
               <Route path="/features" element={<Features />} />
+              <Route path="/nexto" element={<Features />} />
               <Route path="/about" element={<Features />} />
               <Route path="/child-safety" element={<ChildSafety />} />
               <Route
@@ -721,9 +870,9 @@ const App: React.FC = () => {
     const isProd = Boolean((import.meta as any).env?.PROD);
     const currentVersion = (import.meta as any).env?.VITE_BUILD_TIME;
     if (isProd && typeof window !== 'undefined' && currentVersion) {
-      const storedVersion = localStorage.getItem('app_build_version');
+      const storedVersion = safeLocalGet('app_build_version');
       if (storedVersion !== currentVersion) {
-        localStorage.setItem('app_build_version', currentVersion);
+        safeLocalSet('app_build_version', currentVersion);
         if ('caches' in window && (window as any).caches) {
           (window as any).caches.keys().then((names: string[]) => {
             names.forEach((name) => {
@@ -754,45 +903,47 @@ const App: React.FC = () => {
     return initialPath.startsWith('/settings');
   });
 
+  const [robotBootReady, setRobotBootReady] = useState(false);
+
   const [darkMode, setDarkMode] = useState(() => {
-    return localStorage.getItem('next_media_theme') === 'dark';
+    return safeLocalGet('next_media_theme') === 'dark';
   });
 
   const [desktopMode, setDesktopMode] = useState(() => {
-    return localStorage.getItem('next_media_desktop') === 'true';
+    return safeLocalGet('next_media_desktop') === 'true';
   });
 
   const [nextoEnabled, setNextoEnabled] = useState(() => {
-    const saved = localStorage.getItem('next_media_nexto');
+    const saved = safeLocalGet('next_media_nexto');
     return saved === null ? true : saved === 'true';
   });
 
   const [robotMode, setRobotModeState] = useState<NextoRobotMode>(() => {
-    const saved = localStorage.getItem('next_media_robot_mode');
+    const saved = safeLocalGet('next_media_robot_mode');
     return saved === '2d' ? '2d' : DEFAULT_ROBOT_MODE;
   });
 
   const setRobotMode = (mode: NextoRobotMode) => {
     setRobotModeState(mode);
-    localStorage.setItem('next_media_robot_mode', mode);
+    safeLocalSet('next_media_robot_mode', mode);
   };
 
   const [robotSize, setRobotSizeState] = useState(() => {
-    const saved = localStorage.getItem('next_media_robot_size');
+    const saved = safeLocalGet('next_media_robot_size');
     return saved ? parseInt(saved, 10) : 80;
   });
 
   const setRobotSize = (size: number) => {
     setRobotSizeState(size);
-    localStorage.setItem('next_media_robot_size', String(size));
+    safeLocalSet('next_media_robot_size', String(size));
   };
 
   const [robotBrightness, setRobotBrightnessState] = useState(() => {
     const versionKey = 'next_media_robot_brightness_v2';
-    const migrated = localStorage.getItem(versionKey);
-    const saved = localStorage.getItem('next_media_robot_brightness');
+    const migrated = safeLocalGet(versionKey);
+    const saved = safeLocalGet('next_media_robot_brightness');
     if (!migrated) {
-      localStorage.setItem(versionKey, '1');
+      safeLocalSet(versionKey, '1');
       if (!saved || saved === '100') {
         return DEFAULT_ROBOT_BRIGHTNESS;
       }
@@ -806,128 +957,128 @@ const App: React.FC = () => {
   const setRobotBrightness = (brightness: number) => {
     const clamped = Math.min(MAX_ROBOT_BRIGHTNESS, Math.max(MIN_ROBOT_BRIGHTNESS, brightness));
     setRobotBrightnessState(clamped);
-    localStorage.setItem('next_media_robot_brightness', String(clamped));
-    localStorage.setItem('next_media_robot_brightness_v2', '1');
+    safeLocalSet('next_media_robot_brightness', String(clamped));
+    safeLocalSet('next_media_robot_brightness_v2', '1');
   };
 
   const [robotEmote, setRobotEmoteState] = useState<AnyNextoEmoteId>(() => {
-    const saved = localStorage.getItem('next_media_robot_emote');
+    const saved = safeLocalGet('next_media_robot_emote');
     return isValidNextoEmote(saved) ? saved : DEFAULT_ROBOT_EMOTE;
   });
 
   const setRobotEmote = (emote: AnyNextoEmoteId) => {
     setRobotEmoteState(emote);
-    localStorage.setItem('next_media_robot_emote', emote);
+    safeLocalSet('next_media_robot_emote', emote);
   };
 
   const [robotEmoteEnabled, setRobotEmoteEnabledState] = useState(() => {
-    const saved = localStorage.getItem('next_media_robot_emote_enabled');
+    const saved = safeLocalGet('next_media_robot_emote_enabled');
     return saved === null ? true : saved === 'true';
   });
 
   const setRobotEmoteEnabled = (enabled: boolean) => {
     setRobotEmoteEnabledState(enabled);
-    localStorage.setItem('next_media_robot_emote_enabled', String(enabled));
+    safeLocalSet('next_media_robot_emote_enabled', String(enabled));
   };
 
   const [robotEmoteNonce, setRobotEmoteNonce] = useState(0);
   const triggerRobotEmote = () => setRobotEmoteNonce((n) => n + 1);
 
   const [bottomBarSize, setBottomBarSizeState] = useState<'small'|'medium'|'large'>(() => {
-    return (localStorage.getItem('next_media_bottombarsize') as 'small'|'medium'|'large') || 'medium';
+    return (safeLocalGet('next_media_bottombarsize') as 'small'|'medium'|'large') || 'medium';
   });
   const setBottomBarSize = (size: 'small'|'medium'|'large') => {
     setBottomBarSizeState(size);
-    localStorage.setItem('next_media_bottombarsize', size);
+    safeLocalSet('next_media_bottombarsize', size);
   };
 
   const [iconColor, setIconColorState] = useState(() => {
-    return localStorage.getItem('next_media_iconcolor') || '#1877F2';
+    return safeLocalGet('next_media_iconcolor') || '#1877F2';
   });
   const setIconColor = (color: string) => {
     setIconColorState(color);
-    localStorage.setItem('next_media_iconcolor', color);
+    safeLocalSet('next_media_iconcolor', color);
   };
 
   const [autoplayVideos, setAutoplayVideosState] = useState(() => {
-    const saved = localStorage.getItem('next_media_autoplay');
+    const saved = safeLocalGet('next_media_autoplay');
     return saved === null ? true : saved === 'true';
   });
   const setAutoplayVideos = (val: boolean) => {
     setAutoplayVideosState(val);
-    localStorage.setItem('next_media_autoplay', String(val));
+    safeLocalSet('next_media_autoplay', String(val));
   };
 
   const [saveDataMode, setSaveDataModeState] = useState(() => {
-    const saved = localStorage.getItem('next_media_savedata');
+    const saved = safeLocalGet('next_media_savedata');
     return saved === 'true';
   });
   const setSaveDataMode = (val: boolean) => {
     setSaveDataModeState(val);
-    localStorage.setItem('next_media_savedata', String(val));
+    safeLocalSet('next_media_savedata', String(val));
   };
 
   const [highContrastMode, setHighContrastModeState] = useState(() => {
-    const saved = localStorage.getItem('next_media_highcontrast');
+    const saved = safeLocalGet('next_media_highcontrast');
     return saved === 'true';
   });
   const setHighContrastMode = (val: boolean) => {
     setHighContrastModeState(val);
-    localStorage.setItem('next_media_highcontrast', String(val));
+    safeLocalSet('next_media_highcontrast', String(val));
   };
 
   const [hapticFeedback, setHapticFeedbackState] = useState(() => {
-    const saved = localStorage.getItem('next_media_haptic');
+    const saved = safeLocalGet('next_media_haptic');
     return saved === null ? true : saved === 'true';
   });
   const setHapticFeedback = (val: boolean) => {
     setHapticFeedbackState(val);
-    localStorage.setItem('next_media_haptic', String(val));
+    safeLocalSet('next_media_haptic', String(val));
   };
 
   const [animationsEnabled, setAnimationsEnabledState] = useState(() => {
-    const saved = localStorage.getItem('next_media_animations');
+    const saved = safeLocalGet('next_media_animations');
     return saved === null ? true : saved === 'true';
   });
   const setAnimationsEnabled = (val: boolean) => {
     setAnimationsEnabledState(val);
-    localStorage.setItem('next_media_animations', String(val));
+    safeLocalSet('next_media_animations', String(val));
   };
 
   const [incognitoMode, setIncognitoModeState] = useState(() => {
-    const saved = localStorage.getItem('next_media_incognito');
+    const saved = safeLocalGet('next_media_incognito');
     return saved === 'true';
   });
   const setIncognitoMode = (val: boolean) => {
     setIncognitoModeState(val);
-    localStorage.setItem('next_media_incognito', String(val));
+    safeLocalSet('next_media_incognito', String(val));
   };
 
   const [soundEffects, setSoundEffectsState] = useState(() => {
-    const saved = localStorage.getItem('next_media_sound');
+    const saved = safeLocalGet('next_media_sound');
     return saved === 'true';
   });
   const setSoundEffects = (val: boolean) => {
     setSoundEffectsState(val);
-    localStorage.setItem('next_media_sound', String(val));
+    safeLocalSet('next_media_sound', String(val));
   };
 
   const [compactFeed, setCompactFeedState] = useState(() => {
-    const saved = localStorage.getItem('next_media_compactfeed');
+    const saved = safeLocalGet('next_media_compactfeed');
     return saved === 'true';
   });
   const setCompactFeed = (val: boolean) => {
     setCompactFeedState(val);
-    localStorage.setItem('next_media_compactfeed', String(val));
+    safeLocalSet('next_media_compactfeed', String(val));
   };
 
   const [showAllReels, setShowAllReelsState] = useState(() => {
-    const saved = localStorage.getItem('next_media_showallreels');
+    const saved = safeLocalGet('next_media_showallreels');
     return saved === 'true'; // Default is false to show only uploaded
   });
   const setShowAllReels = (val: boolean) => {
     setShowAllReelsState(val);
-    localStorage.setItem('next_media_showallreels', String(val));
+    safeLocalSet('next_media_showallreels', String(val));
   };
 
   const [autoLoginOnReinstall, setAutoLoginOnReinstallState] = useState<boolean>(() => {
@@ -939,37 +1090,60 @@ const App: React.FC = () => {
   };
 
   const [textSize, setTextSizeState] = useState<'normal' | 'large' | 'extra-large'>(() => {
-    const saved = localStorage.getItem('next_media_textsize');
+    const saved = safeLocalGet('next_media_textsize');
     return (saved === 'large' || saved === 'extra-large') ? saved : 'normal';
   });
   const setTextSize = (size: 'normal' | 'large' | 'extra-large') => {
     setTextSizeState(size);
-    localStorage.setItem('next_media_textsize', size);
+    safeLocalSet('next_media_textsize', size);
   };
 
   const [messageAlerts, setMessageAlertsState] = useState<boolean>(() => {
-    return localStorage.getItem('next_media_msg_alerts') !== 'false';
+    return safeLocalGet('next_media_msg_alerts') !== 'false';
   });
   const setMessageAlerts = (val: boolean) => {
     setMessageAlertsState(val);
-    localStorage.setItem('next_media_msg_alerts', String(val));
+    safeLocalSet('next_media_msg_alerts', String(val));
   };
 
   const [mentionAlerts, setMentionAlertsState] = useState<boolean>(() => {
-    return localStorage.getItem('next_media_mention_alerts') !== 'false';
+    return safeLocalGet('next_media_mention_alerts') !== 'false';
   });
   const setMentionAlerts = (val: boolean) => {
     setMentionAlertsState(val);
-    localStorage.setItem('next_media_mention_alerts', String(val));
+    safeLocalSet('next_media_mention_alerts', String(val));
   };
+
+  // Defer 3D Nexto Robot hydration until after initial interactive render so mobile/slow browsers load instantly
+  useEffect(() => {
+    if (!nextoEnabled) return;
+    let cancelled = false;
+    const enableRobot = () => {
+      if (!cancelled) setRobotBootReady(true);
+    };
+    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+      const idleId = (window as any).requestIdleCallback(enableRobot, { timeout: 1200 });
+      return () => {
+        cancelled = true;
+        if ('cancelIdleCallback' in window) {
+          (window as any).cancelIdleCallback(idleId);
+        }
+      };
+    }
+    const timer = setTimeout(enableRobot, 900);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [nextoEnabled]);
 
   useEffect(() => {
     if (darkMode) {
       document.documentElement.classList.add('dark');
-      localStorage.setItem('next_media_theme', 'dark');
+      safeLocalSet('next_media_theme', 'dark');
     } else {
       document.documentElement.classList.remove('dark');
-      localStorage.setItem('next_media_theme', 'light');
+      safeLocalSet('next_media_theme', 'light');
     }
   }, [darkMode]);
 
@@ -994,8 +1168,6 @@ const App: React.FC = () => {
     }
   }, [animationsEnabled]);
 
-
-
   useEffect(() => {
     let viewportMeta = document.querySelector('meta[name="viewport"]');
     if (!viewportMeta) {
@@ -1006,17 +1178,17 @@ const App: React.FC = () => {
     
     if (desktopMode) {
       viewportMeta.setAttribute('content', 'width=1024');
-      localStorage.setItem('next_media_desktop', 'true');
+      safeLocalSet('next_media_desktop', 'true');
     } else {
       viewportMeta.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content');
-      localStorage.setItem('next_media_desktop', 'false');
+      safeLocalSet('next_media_desktop', 'false');
     }
   }, [desktopMode]);
 
   const toggleDarkMode = () => {
     const newVal = !darkMode;
     setDarkMode(newVal);
-    localStorage.setItem('next_media_theme', newVal ? 'dark' : 'light');
+    safeLocalSet('next_media_theme', newVal ? 'dark' : 'light');
     if (newVal) {
       document.documentElement.classList.add('dark');
     } else {
@@ -1027,12 +1199,12 @@ const App: React.FC = () => {
   const toggleDesktopMode = () => {
     const newVal = !desktopMode;
     setDesktopMode(newVal);
-    localStorage.setItem('next_media_desktop', String(newVal));
+    safeLocalSet('next_media_desktop', String(newVal));
   };
   const toggleNexto = () => {
     const newVal = !nextoEnabled;
     setNextoEnabled(newVal);
-    localStorage.setItem('next_media_nexto', String(newVal));
+    safeLocalSet('next_media_nexto', String(newVal));
   };
 
   const logout = async () => {
@@ -1056,43 +1228,43 @@ const App: React.FC = () => {
       console.error("Error clearing idb:", err);
     }
 
-    // Preserve critical settings and saved accounts
-    const savedAccounts = localStorage.getItem('next_saved_accounts');
-    const theme = localStorage.getItem('next_media_theme');
-    const desktop = localStorage.getItem('next_media_desktop');
-    const nexto = localStorage.getItem('next_media_nexto');
-    const robotModeSaved = localStorage.getItem('next_media_robot_mode');
-    const robotSizeSaved = localStorage.getItem('next_media_robot_size');
-    const robotBrightnessSaved = localStorage.getItem('next_media_robot_brightness');
-    const robotEmoteSaved = localStorage.getItem('next_media_robot_emote');
-    const robotEmoteEnabledSaved = localStorage.getItem('next_media_robot_emote_enabled');
-    const keyboardHeight = localStorage.getItem('saved_keyboard_height');
-    const autoLoginReinstall = localStorage.getItem(AUTO_LOGIN_REINSTALL_KEY);
-    const pwaInstalled = localStorage.getItem('next_pwa_installed');
-    const savedTextSize = localStorage.getItem('next_media_textsize');
-    const savedMsgAlerts = localStorage.getItem('next_media_msg_alerts');
-    const savedMentionAlerts = localStorage.getItem('next_media_mention_alerts');
+    // Preserve critical settings and saved accounts safely
+    const savedAccounts = safeLocalGet('next_saved_accounts');
+    const theme = safeLocalGet('next_media_theme');
+    const desktop = safeLocalGet('next_media_desktop');
+    const nexto = safeLocalGet('next_media_nexto');
+    const robotModeSaved = safeLocalGet('next_media_robot_mode');
+    const robotSizeSaved = safeLocalGet('next_media_robot_size');
+    const robotBrightnessSaved = safeLocalGet('next_media_robot_brightness');
+    const robotEmoteSaved = safeLocalGet('next_media_robot_emote');
+    const robotEmoteEnabledSaved = safeLocalGet('next_media_robot_emote_enabled');
+    const keyboardHeight = safeLocalGet('saved_keyboard_height');
+    const autoLoginReinstall = safeLocalGet(AUTO_LOGIN_REINSTALL_KEY);
+    const pwaInstalled = safeLocalGet('next_pwa_installed');
+    const savedTextSize = safeLocalGet('next_media_textsize');
+    const savedMsgAlerts = safeLocalGet('next_media_msg_alerts');
+    const savedMentionAlerts = safeLocalGet('next_media_mention_alerts');
 
     // Clear local storage and session storage
-    localStorage.clear();
-    sessionStorage.clear();
+    try { localStorage.clear(); } catch (_) {}
+    try { sessionStorage.clear(); } catch (_) {}
 
     // Restore preserved values
-    if (savedAccounts) localStorage.setItem('next_saved_accounts', savedAccounts);
-    if (theme) localStorage.setItem('next_media_theme', theme);
-    if (desktop) localStorage.setItem('next_media_desktop', desktop);
-    if (nexto) localStorage.setItem('next_media_nexto', nexto);
-    if (robotModeSaved) localStorage.setItem('next_media_robot_mode', robotModeSaved);
-    if (robotSizeSaved) localStorage.setItem('next_media_robot_size', robotSizeSaved);
-    if (robotBrightnessSaved) localStorage.setItem('next_media_robot_brightness', robotBrightnessSaved);
-    if (robotEmoteSaved) localStorage.setItem('next_media_robot_emote', robotEmoteSaved);
-    if (robotEmoteEnabledSaved) localStorage.setItem('next_media_robot_emote_enabled', robotEmoteEnabledSaved);
-    if (keyboardHeight) localStorage.setItem('saved_keyboard_height', keyboardHeight);
-    if (autoLoginReinstall !== null) localStorage.setItem(AUTO_LOGIN_REINSTALL_KEY, autoLoginReinstall);
-    if (pwaInstalled !== null) localStorage.setItem('next_pwa_installed', pwaInstalled);
-    if (savedTextSize) localStorage.setItem('next_media_textsize', savedTextSize);
-    if (savedMsgAlerts !== null) localStorage.setItem('next_media_msg_alerts', savedMsgAlerts);
-    if (savedMentionAlerts !== null) localStorage.setItem('next_media_mention_alerts', savedMentionAlerts);
+    if (savedAccounts) safeLocalSet('next_saved_accounts', savedAccounts);
+    if (theme) safeLocalSet('next_media_theme', theme);
+    if (desktop) safeLocalSet('next_media_desktop', desktop);
+    if (nexto) safeLocalSet('next_media_nexto', nexto);
+    if (robotModeSaved) safeLocalSet('next_media_robot_mode', robotModeSaved);
+    if (robotSizeSaved) safeLocalSet('next_media_robot_size', robotSizeSaved);
+    if (robotBrightnessSaved) safeLocalSet('next_media_robot_brightness', robotBrightnessSaved);
+    if (robotEmoteSaved) safeLocalSet('next_media_robot_emote', robotEmoteSaved);
+    if (robotEmoteEnabledSaved) safeLocalSet('next_media_robot_emote_enabled', robotEmoteEnabledSaved);
+    if (keyboardHeight) safeLocalSet('saved_keyboard_height', keyboardHeight);
+    if (autoLoginReinstall !== null) safeLocalSet(AUTO_LOGIN_REINSTALL_KEY, autoLoginReinstall);
+    if (pwaInstalled !== null) safeLocalSet('next_pwa_installed', pwaInstalled);
+    if (savedTextSize) safeLocalSet('next_media_textsize', savedTextSize);
+    if (savedMsgAlerts !== null) safeLocalSet('next_media_msg_alerts', savedMsgAlerts);
+    if (savedMentionAlerts !== null) safeLocalSet('next_media_mention_alerts', savedMentionAlerts);
 
     setCurrentUser(null);
     window.location.href = '/login';
@@ -1101,7 +1273,7 @@ const App: React.FC = () => {
   useEffect(() => {
     if (currentUser?.id) {
       const { password: _removedPwd, ...cleanCurrentUser } = currentUser as any;
-      localStorage.setItem('next_media_user', JSON.stringify(cleanCurrentUser));
+      safeLocalSet('next_media_user', JSON.stringify(cleanCurrentUser));
       useGlobalStore.getState().setCurrentUser(cleanCurrentUser);
       flushPendingFCMToken(currentUser.id).catch(() => {});
 
@@ -1131,8 +1303,8 @@ const App: React.FC = () => {
       // One-time background sync of current user & public legacy profiles to Supabase (deferred so startup stays 100% responsive)
       const syncKey = `supa_self_synced_${currentUser.id}`;
       let backfillTimer: any;
-      if (!sessionStorage.getItem(syncKey)) {
-        sessionStorage.setItem(syncKey, '1');
+      if (!safeSessionGet(syncKey)) {
+        safeSessionSet(syncKey, '1');
         backfillTimer = setTimeout(() => {
           syncProfileToSupabase(currentUser).catch(() => {});
           backfillPublicProfilesOnce().catch(() => {});
@@ -1260,8 +1432,8 @@ const App: React.FC = () => {
         setCurrentUser(localUser as any);
         setLoadingAuth(false);
         const syncKey = `supa_self_synced_${userId}`;
-        if (!sessionStorage.getItem(syncKey)) {
-          sessionStorage.setItem(syncKey, '1');
+        if (!safeSessionGet(syncKey)) {
+          safeSessionSet(syncKey, '1');
           syncProfileToSupabase(localUser).catch(() => {});
         }
         return;
@@ -1297,7 +1469,7 @@ const App: React.FC = () => {
         cacheUserInDexie(cachedCopy).catch(() => {});
 
         setCurrentUser(cachedCopy as User);
-        localStorage.setItem('next_media_user', JSON.stringify(cachedCopy));
+        safeLocalSet('next_media_user', JSON.stringify(cachedCopy));
       } else {
         console.warn("Profile not found or DB unreachable. Falling back to local/auth data.");
         const parsedSaved = safeGetStoredUser();
@@ -1376,13 +1548,18 @@ const App: React.FC = () => {
           </div>
         ) : (
           <BrowserRouter>
+            <RouteSeo />
             <DeepLinkRouterGuard>
               <AppLayout />
               <OTAUpdateBanner />
             </DeepLinkRouterGuard>
           </BrowserRouter>
         )}
-        {nextoEnabled && <NextoRobot />}
+        {nextoEnabled && robotBootReady && (
+          <Suspense fallback={null}>
+            <NextoRobot />
+          </Suspense>
+        )}
       </ThemeContext.Provider>
     </AuthContext.Provider>
   );

@@ -22,7 +22,7 @@ export const db = initializeFirestore(app, {
   experimentalAutoDetectLongPolling: true,
 }, databaseId);
 
-// Enable offline persistence & validate initial server connectivity
+// Enable offline persistence & validate initial server connectivity safely across all browsers
 if (typeof window !== 'undefined') {
   try {
     enableMultiTabIndexedDbPersistence(db).catch((err) => {
@@ -32,9 +32,7 @@ if (typeof window !== 'undefined') {
         console.warn('The current browser does not support all of the features required to enable persistence');
       }
     });
-  } catch (err) {
-    console.warn('IndexedDB persistence unavailable:', err);
-  }
+  } catch (_) {}
 
   // Non-blocking boot connection probe per Firebase SDK guidelines
   (async function testConnection() {
@@ -63,14 +61,12 @@ if (typeof window !== 'undefined') {
 }
 
 export const messaging = async () => {
-  try {
-    if (!messagingInstance && typeof window !== 'undefined') {
+  if (!messagingInstance && typeof window !== 'undefined') {
       const supported = await isSupported();
       if (supported) {
-        messagingInstance = getMessaging(app);
+          messagingInstance = getMessaging(app);
       }
-    }
-  } catch (_) {}
+  }
   return messagingInstance;
 };
 

@@ -5,7 +5,7 @@ import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig(({ mode }) => {
-    const env = loadEnv(mode, '.', '');
+    const _env = loadEnv(mode, '.', '');
     const buildTime = Date.now().toString();
     const autoVersion = `1.0.${buildTime.slice(-6)}`;
 
@@ -13,6 +13,38 @@ export default defineConfig(({ mode }) => {
       server: {
         port: 3000,
         host: '0.0.0.0',
+      },
+      build: {
+        chunkSizeWarningLimit: 1500,
+        rollupOptions: {
+          output: {
+            manualChunks(id) {
+              if (!id.includes('node_modules')) return undefined;
+              if (id.includes('react-dom') || id.includes('react-router') || id.includes('/react/')) {
+                return 'vendor-react';
+              }
+              if (id.includes('firebase')) {
+                return 'vendor-firebase';
+              }
+              if (id.includes('@supabase')) {
+                return 'vendor-supabase';
+              }
+              if (id.includes('/three/')) {
+                return 'vendor-three';
+              }
+              if (id.includes('@tanstack') || id.includes('dexie') || id.includes('zustand') || id.includes('idb-keyval')) {
+                return 'vendor-state';
+              }
+              if (id.includes('lucide-react') || id.includes('motion') || id.includes('sonner')) {
+                return 'vendor-ui';
+              }
+              if (id.includes('emoji-picker-react') || id.includes('peerjs') || id.includes('react-youtube')) {
+                return 'vendor-media';
+              }
+              return undefined;
+            },
+          },
+        },
       },
       plugins: [
         react(),
@@ -45,39 +77,9 @@ export default defineConfig(({ mode }) => {
         'import.meta.env.VITE_BUILD_TIME': JSON.stringify(buildTime),
         'import.meta.env.VITE_APP_VERSION': JSON.stringify(autoVersion)
       },
-      build: {
-        target: 'es2020',
-        rollupOptions: {
-          output: {
-            manualChunks(id) {
-              if (id.includes('node_modules')) {
-                if (id.includes('three')) {
-                  return 'vendor-three';
-                }
-                if (id.includes('firebase')) {
-                  return 'vendor-firebase';
-                }
-                if (id.includes('@supabase')) {
-                  return 'vendor-supabase';
-                }
-                if (id.includes('@tanstack') || id.includes('idb-keyval')) {
-                  return 'vendor-query';
-                }
-                if (id.includes('dexie')) {
-                  return 'vendor-dexie';
-                }
-                if (id.includes('lucide-react')) {
-                  return 'vendor-icons';
-                }
-              }
-            }
-          }
-        }
-      },
       resolve: {
         alias: {
           '@': path.resolve(__dirname, './src'),
-          buffer: 'buffer/',
         }
       }
     };

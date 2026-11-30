@@ -1,6 +1,6 @@
 {
   "name": "Next",
-  "description": "High-tech social media platform featuring synchronized Cinema watch parties, encrypted P2P Meet, real-time keystroke live typing, floating Nexto AI & Sylheti AI, developer lab, marketplace, and 100% free Cambridge IELTS practice.",
+  "description": "Official Next (Nexto) platform at next-nexto.vercel.app. Explore Lab, Nexto AI, Friends, Inbox, Cinema watch parties, and encrypted P2P Meet 100% free.",
   "requestFramePermissions": [
     "camera",
     "microphone"

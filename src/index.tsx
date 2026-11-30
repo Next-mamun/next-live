@@ -31,10 +31,14 @@ const handleTopLevelChunkFailure = async (err: any) => {
     console.warn("⚠️ [Deploy Recovery] Chunk load failure intercepted. Cleaning transient script cache...", msg);
     const reloadKey = 'chunk_reload_lock_root';
     let lastReload = 0;
-    try { lastReload = Number(sessionStorage.getItem(reloadKey) || '0'); } catch (_) {}
+    try {
+      lastReload = Number(sessionStorage.getItem(reloadKey) || '0');
+    } catch (_) {}
     if (Date.now() - lastReload > 15000) {
-      try { sessionStorage.setItem(reloadKey, String(Date.now())); } catch (_) {}
-      if ('caches' in window) {
+      try {
+        sessionStorage.setItem(reloadKey, String(Date.now()));
+      } catch (_) {}
+      if (typeof window !== 'undefined' && 'caches' in window && window.caches) {
         try {
           const names = await caches.keys();
           await Promise.all(names.map(n => caches.delete(n)));
@@ -99,7 +103,7 @@ const persister = createAsyncStoragePersister({
   throttleTime: 2000,
 });
 
-// Request persistent storage so Dexie / IndexedDB data is never purged on restart
+// Request persistent storage safely
 try {
   if (typeof navigator !== 'undefined' && navigator.storage && typeof navigator.storage.persist === 'function') {
     navigator.storage.persist().catch(() => {});
@@ -145,20 +149,22 @@ if (isStandaloneMode()) {
 
 // 3. Register PWA service worker safely without blind forced mid-session reload
 try {
-  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && navigator.serviceWorker) {
-    registerSW({
-      onNeedRefresh() {
-        console.log("New version available; notifying OTAUpdateBanner without forced reload.");
-        window.dispatchEvent(new CustomEvent('next_sw_updated'));
-      },
-      onOfflineReady() {
-        console.log('App is ready to work offline');
-      },
-      onRegisterError(err) {
-        console.warn('SW registration skipped:', err);
-      },
-    });
+  registerSW({
+    onNeedRefresh() {
+      console.log("New version available; notifying OTAUpdateBanner without forced reload.");
+      window.dispatchEvent(new CustomEvent('next_sw_updated'));
+    },
+    onOfflineReady() {
+      console.log('App is ready to work offline');
+    },
+    onRegisterError(err) {
+      console.warn('SW registration skipped:', err);
+    },
+  });
+} catch (_) {}
 
+try {
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && navigator.serviceWorker) {
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       window.dispatchEvent(new CustomEvent('next_sw_updated'));
     });
@@ -168,9 +174,7 @@ try {
       }
     });
   }
-} catch (swErr) {
-  console.warn('Service worker unavailable in this browser context:', swErr);
-}
+} catch (_) {}
 
 const rootElement = document.getElementById('root');
 if (!rootElement) {
