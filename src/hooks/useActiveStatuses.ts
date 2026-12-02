@@ -30,8 +30,8 @@ export const useActiveStatuses = () => {
       const { fetchActiveStatusGroups } = await import('@/services/statusService');
       return fetchActiveStatusGroups(currentUser?.id);
     },
-    staleTime: 30_000,
-    refetchInterval: 60_000,
+    staleTime: 3 * 60_000,
+    refetchInterval: 5 * 60_000,
   });
 
   useEffect(() => {

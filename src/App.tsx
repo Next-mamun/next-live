@@ -358,6 +358,58 @@ const AppLayout: React.FC = () => {
     }
   }, [isAuthPage]);
 
+  // Progressive on-device warm-up AFTER initial UI paints: silently preloads core tabs (Friends, Inbox, Notifications, Profile)
+  // so once downloaded once they stay in SW Cache Storage and open instantaneously without blocking first paint.
+  useEffect(() => {
+    if (typeof window === 'undefined' || isAuthPage) return;
+    const conn = (navigator as any).connection;
+    if (conn?.saveData || safeLocalGet('next_media_savedata') === 'true') return;
+
+    let cancelled = false;
+    const timers: number[] = [];
+
+    const warmQueue = currentUser?.id
+      ? [
+          ...(window.innerWidth >= 1024 ? ['sidebar'] : []),
+          'friends',
+          'messages',
+          'notifications',
+          'profile',
+        ]
+      : ['features', 'lab'];
+
+    const startWarmup = () => {
+      warmQueue.forEach((target, idx) => {
+        const t = window.setTimeout(() => {
+          if (cancelled) return;
+          if (target === 'sidebar') {
+            import('@/components/Sidebar').catch(() => {});
+          } else {
+            preloadAppRoute(target);
+          }
+        }, idx * 350);
+        timers.push(t);
+      });
+    };
+
+    const kickoff = window.setTimeout(() => {
+      if (cancelled) return;
+      if ('requestIdleCallback' in window) {
+        (window as any).requestIdleCallback(() => {
+          if (!cancelled) startWarmup();
+        }, { timeout: 2000 });
+      } else {
+        startWarmup();
+      }
+    }, 1800);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(kickoff);
+      timers.forEach((t) => clearTimeout(t));
+    };
+  }, [currentUser?.id, isAuthPage]);
+
   // Global navigator for push notification clicks & Android native bridge
   useEffect(() => {
     const navigateToAppUrl = (rawUrl: string) => {
@@ -947,7 +999,7 @@ const App: React.FC = () => {
   useEffect(() => {
     // 1. STATIC BUILD VERSION TRACKING & SILENT STALE CACHE CLEANUP (already on fresh bundle, no extra reload needed)
     const isProd = Boolean((import.meta as any).env?.PROD);
-    const currentVersion = (import.meta as any).env?.VITE_BUILD_TIME;
+    const currentVersion = String((import.meta as any).env?.VITE_BUILD_TIME || '');
     if (isProd && typeof window !== 'undefined' && currentVersion) {
       const storedVersion = safeLocalGet('app_build_version');
       if (storedVersion !== currentVersion) {
@@ -955,10 +1007,20 @@ const App: React.FC = () => {
         if ('caches' in window && (window as any).caches) {
           (window as any).caches.keys().then((names: string[]) => {
             names.forEach((name) => {
-              if (name.includes('precache') || name.includes('workbox')) {
+              const isStaleVersionCache =
+                (name.startsWith('next-html-shell-') || name.startsWith('next-assets-')) &&
+                !name.endsWith(currentVersion);
+              if (isStaleVersionCache || name.includes('precache') || name.includes('workbox')) {
                 (window as any).caches.delete(name).catch(() => {});
               }
             });
+          }).catch(() => {});
+        }
+        // Clear only transient feed snapshot on version upgrade while preserving user messages, conversations, friends, & auth
+        if (storedVersion) {
+          import('@/lib/dexie').then(({ localDB }) => {
+            localDB.posts.clear().catch(() => {});
+            localDB.feed_videos.clear().catch(() => {});
           }).catch(() => {});
         }
       }

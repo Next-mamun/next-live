@@ -4,7 +4,7 @@ import { RefreshCw, X, Sparkles } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { useGlobalStore } from '@/store/useGlobalStore';
 
-const AUTO_UPDATE_SECONDS = 10;
+const AUTO_UPDATE_SECONDS = 6;
 
 export const OTAUpdateBanner: React.FC = () => {
   const [newVersion, setNewVersion] = useState<string | null>(null);
@@ -48,13 +48,21 @@ export const OTAUpdateBanner: React.FC = () => {
       }
 
       // Single source of truth: compare server version.json against compiled VITE_APP_VERSION
-      const response = await fetch(`/version.json?_t=${now}`, {
-        cache: 'no-store',
-        headers: {
-          'Cache-Control': 'no-cache, no-store, must-revalidate',
-          'Pragma': 'no-cache'
-        }
-      });
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 5000);
+      let response: Response;
+      try {
+        response = await fetch(`/version.json?_t=${now}`, {
+          cache: 'no-store',
+          signal: controller.signal,
+          headers: {
+            'Cache-Control': 'no-cache, no-store, must-revalidate',
+            'Pragma': 'no-cache'
+          }
+        });
+      } finally {
+        clearTimeout(timeoutId);
+      }
 
       if (!response.ok) {
         return;
@@ -148,6 +156,7 @@ export const OTAUpdateBanner: React.FC = () => {
     window.addEventListener('next_sw_updated', handleSwUpdateEvent);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('focus', handleFocus);
+    window.addEventListener('pageshow', handleFocus);
 
     const interval = setInterval(() => {
       if (document.visibilityState === 'visible') {
@@ -161,6 +170,7 @@ export const OTAUpdateBanner: React.FC = () => {
       window.removeEventListener('next_sw_updated', handleSwUpdateEvent);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('pageshow', handleFocus);
     };
   }, [checkForUpdate]);
 
@@ -176,13 +186,25 @@ export const OTAUpdateBanner: React.FC = () => {
         localStorage.setItem('app_version', newVersion);
       }
 
-      // 1. Clear Cache Storage (IndexedDB / Dexie / Auth remain untouched)
+      // 1. Clear Cache Storage + transient feed/query caches (Auth, Messages, Conversations, Friends, Saved items stay untouched)
       if ('caches' in window && window.caches) {
         try {
           const cacheKeys = await window.caches.keys();
           await Promise.all(cacheKeys.map((key) => window.caches.delete(key)));
         } catch (_) {}
       }
+
+      try {
+        const [idb, { localDB }] = await Promise.all([
+          import('idb-keyval'),
+          import('@/lib/dexie'),
+        ]);
+        await Promise.allSettled([
+          idb.del('REACT_QUERY_OFFLINE_CACHE'),
+          localDB.posts.clear(),
+          localDB.feed_videos.clear(),
+        ]);
+      } catch (_) {}
 
       // 2. Activate waiting SW or unregister stale SWs
       if ('serviceWorker' in navigator) {

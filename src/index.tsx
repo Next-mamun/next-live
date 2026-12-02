@@ -263,11 +263,15 @@ import { UploadProvider } from './contexts/UploadContext';
 import { Toaster } from 'sonner';
 
 const root = ReactDOM.createRoot(rootElement);
+const APP_CACHE_BUSTER = String((import.meta as any).env?.VITE_APP_VERSION || (import.meta as any).env?.VITE_BUILD_TIME || '1');
 (window as any).__NEXT_APP_MOUNTED = true;
 root.render(
   <React.StrictMode>
     <ErrorBoundary>
-      <PersistQueryClientProvider client={queryClient} persistOptions={{ persister }}>
+      <PersistQueryClientProvider
+        client={queryClient}
+        persistOptions={{ persister, buster: APP_CACHE_BUSTER, maxAge: 1000 * 60 * 60 * 24 * 7 }}
+      >
         <UploadProvider>
           <Toaster position="top-center" richColors theme="system" />
           <App />

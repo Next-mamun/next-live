@@ -8,7 +8,7 @@ import {
   backfillPublicProfilesOnce,
   fetchProfilesBatchSmart,
   migrateUserFriendshipsOnce,
-  cacheUserInDexie,
+  cacheUsersBatchInDexie,
   fetchUserFriendshipsSmart,
   sendFriendRequestSmart,
   updateFriendshipStatusSmart,
@@ -233,10 +233,10 @@ const Friends: React.FC = () => {
         relatedIds: Array.from(relatedIds)
       };
 
-      // Persist Dexie & Redis strictly in background so UI paints in 0ms without blocking on avatar conversions
+      // Persist Dexie & Redis strictly in one batch transaction in background so UI stays responsive
       setTimeout(() => {
         try {
-          allProf.slice(0, 40).forEach((p: any) => cacheUserInDexie(p));
+          cacheUsersBatchInDexie(allProf.slice(0, 60)).catch(() => {});
           if (!relErr) {
             localDB.friends.clear()
               .then(() => {
@@ -247,15 +247,15 @@ const Friends: React.FC = () => {
               })
               .catch(() => {});
           }
-          redis.setex(cacheKey, 60, JSON.stringify(result)).catch(() => {});
+          redis.setex(cacheKey, 120, JSON.stringify(result)).catch(() => {});
         } catch (_) {}
       }, 40);
 
       return result;
     },
     placeholderData: dexieSeedData,
-    staleTime: 60 * 1000,
-    gcTime: Infinity,
+    staleTime: 10 * 60 * 1000,
+    gcTime: 1000 * 60 * 60 * 24 * 7,
   });
 
   // Lightweight debounced remote search ONLY when user types >= 2 chars (never blocks keystrokes or re-fetches friendships)

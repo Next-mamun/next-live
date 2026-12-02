@@ -730,10 +730,14 @@ const Messages: React.FC = () => {
   };
 
   useEffect(() => {
-    if (currentUser?.id) {
-      syncProfileToSupabase(currentUser).catch(() => {});
-    }
-  }, [currentUser]);
+    if (!currentUser?.id) return;
+    const syncKey = `supa_self_synced_${currentUser.id}`;
+    try {
+      if (sessionStorage.getItem(syncKey)) return;
+      sessionStorage.setItem(syncKey, '1');
+    } catch (_) {}
+    syncProfileToSupabase(currentUser).catch(() => {});
+  }, [currentUser?.id]);
 
   const startLongPress = (contact: any) => {
     isLongPressRef.current = false;
@@ -1265,6 +1269,8 @@ const Messages: React.FC = () => {
         localDB.users.get(targetUserId).catch(() => null)
       ]);
 
+      const hadLocalMatch = Boolean(localConv || localUser);
+
       if (localConv) {
         setSelectedChat({
           id: localConv.id,
@@ -1284,8 +1290,8 @@ const Messages: React.FC = () => {
         setActiveChatId(localUser.id);
       }
 
-      const remoteProfile = await fetchProfileSmart(targetUserId);
-      if (remoteProfile) {
+      const remoteProfile = await fetchProfileSmart(targetUserId, hadLocalMatch);
+      if (remoteProfile && (!hadLocalMatch || !localConv)) {
         const isGrp = Boolean(remoteProfile.is_group || String(targetUserId).startsWith('group_'));
         const disp = remoteProfile.display_name || remoteProfile.name || (remoteProfile.username ? `@${remoteProfile.username}` : (isGrp ? 'Group' : 'User'));
         const resolvedChat = { id: remoteProfile.id, ...remoteProfile, display_name: disp, name: disp, is_group: isGrp };
@@ -1304,7 +1310,7 @@ const Messages: React.FC = () => {
           is_verified: !!remoteProfile?.is_verified,
           is_group: isGrp
         }).catch(() => {});
-      } else if (localUser) {
+      } else if (!localConv && localUser) {
         saveLocalConversation({
           id: localUser.id,
           partner_id: localUser.id,
@@ -1317,7 +1323,11 @@ const Messages: React.FC = () => {
           is_group: false
         }).catch(() => {});
       }
-      queryClient.invalidateQueries({ queryKey: ['contacts'] });
+
+      const existingContacts = queryClient.getQueryData<any[]>(['contacts', 'active']);
+      if (!Array.isArray(existingContacts) || !existingContacts.some((c) => c.id === targetUserId)) {
+        queryClient.invalidateQueries({ queryKey: ['contacts'] });
+      }
     } catch (e) {
       console.warn("Failed to open chat with user:", e);
     }
@@ -1385,9 +1395,52 @@ const Messages: React.FC = () => {
       .catch(() => {});
   }, [currentUser?.id, queryClient]);
 
+  const [dexieContactsSeed, setDexieContactsSeed] = useState<any[] | undefined>(undefined);
+
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const localConvs = await localDB.conversations.toArray();
+        if (cancelled || !localConvs || localConvs.length === 0) return;
+
+        const deletedIds: string[] = JSON.parse(localStorage.getItem('deleted_chats_' + currentUser.id) || '[]');
+        const archivedIds: string[] = JSON.parse(localStorage.getItem('archived_chats') || '[]');
+
+        const mapped = localConvs
+          .filter((c) => {
+            if (!c?.id || deletedIds.includes(c.id)) return false;
+            if (chatViewMode === 'archived') return archivedIds.includes(c.id);
+            if (chatViewMode === 'groups') return Boolean(c.is_group) && !archivedIds.includes(c.id);
+            if (chatViewMode === 'unread') return (c.unread_count || 0) > 0 && !archivedIds.includes(c.id);
+            return !archivedIds.includes(c.id);
+          })
+          .map((c) => ({
+            id: c.id,
+            display_name: c.display_name || c.name || 'User',
+            name: c.name || c.display_name || 'User',
+            username: c.username || '',
+            avatar_url: c.avatar_url || c.avatar || '',
+            avatar: c.avatar || c.avatar_url || '',
+            is_verified: Boolean(c.is_verified),
+            is_group: Boolean(c.is_group),
+            lastMessage: c.last_message || (c.last_message_text ? { content: c.last_message_text, created_at: c.last_message_time, sender_id: c.last_sender_id || c.id } : undefined),
+            last_message_time: c.last_message_time || '',
+            unreadCount: unreadCounts[c.id] ?? c.unread_count ?? 0,
+          }));
+
+        if (!cancelled && mapped.length > 0) {
+          setDexieContactsSeed(sortContactsWhatsApp(mapped, unreadCounts, pinnedChats));
+        }
+      } catch (_) {}
+    })();
+    return () => { cancelled = true; };
+  }, [currentUser?.id, chatViewMode]);
+
   const { data: contacts = [], isLoading: loadingContacts } = useQuery({
     queryKey: ['contacts', chatViewMode],
-    placeholderData: (previousData) => previousData,
+    placeholderData: (previousData) => previousData ?? dexieContactsSeed,
     queryFn: async () => {
       if (!currentUser) return [];
 
@@ -1399,41 +1452,31 @@ const Messages: React.FC = () => {
           if (c && c.id) localConvsMap.set(c.id, c);
         });
 
-        // 2. Fetch friendships (Supabase primary + automatic Firestore fallback on 22P02 UUID mismatch)
-        let friendships: any[] = [];
-        try {
-          const { rows } = await fetchUserFriendshipsSmart(currentUser.id);
-          friendships = rows;
-        } catch (fErr) {
-          console.warn('Friendships fetch error (handled):', fErr);
-        }
+        // 2. Fetch friendships & groups in parallel
+        const [friendshipsRes, groupsRes] = await Promise.all([
+          fetchUserFriendshipsSmart(currentUser.id).catch(() => ({ rows: [] })),
+          Promise.resolve(
+            supabase
+              .from('profiles')
+              .select('id,display_name,username,avatar_url,is_verified,is_group,members,admin_id')
+              .eq('is_group', true)
+              .contains('members', [currentUser.id])
+          ).catch(() => ({ data: [] as any[] }))
+        ]);
 
+        const friendships: any[] = friendshipsRes?.rows || [];
         const friendIds = friendships.map(f => (f.sender_id === currentUser.id ? f.receiver_id : f.sender_id)) || [];
 
-        // 3. Fetch groups user is a member of 100% from Supabase
-        let groupIds: string[] = [];
-        let fetchedGroups: any[] = [];
-        try {
-          const { data } = await supabase
-            .from('profiles')
-            .select('*')
-            .eq('is_group', true)
-            .contains('members', [currentUser.id]);
-          if (data) fetchedGroups = data;
-          groupIds = fetchedGroups.map(g => g.id);
-        } catch (gErr) {
-          console.warn('Groups fetch error:', gErr);
-        }
+        const fetchedGroups: any[] = groupsRes?.data || [];
+        const groupIds: string[] = fetchedGroups.map(g => g.id);
 
-        // 4. Fetch local Dexie messages + recent Supabase messages (direct + groups)
+        // 3. Indexed read of recent local Dexie messages + recent Supabase messages
         let localMsgs: any[] = [];
         try {
           localMsgs = await localDB.messages
-            .filter((m: any) =>
-              m.sender_id === currentUser.id ||
-              m.receiver_id === currentUser.id ||
-              groupIds.includes(m.receiver_id)
-            )
+            .orderBy('created_at')
+            .reverse()
+            .limit(180)
             .toArray();
         } catch (dexErr) {
           console.warn('Error reading localDB.messages:', dexErr);
@@ -1445,31 +1488,36 @@ const Messages: React.FC = () => {
         });
 
         try {
-          const { data: supaDirectMsgs, error: supaErr } = await supabase
+          const directPromise = supabase
             .from('messages')
             .select('*')
             .or(`sender_id.eq.${currentUser.id},receiver_id.eq.${currentUser.id}`)
             .order('created_at', { ascending: false })
-            .limit(120);
+            .limit(100);
 
+          const groupPromise = groupIds.length > 0
+            ? supabase
+                .from('messages')
+                .select('*')
+                .in('receiver_id', groupIds)
+                .order('created_at', { ascending: false })
+                .limit(50)
+            : Promise.resolve({ data: [] as any[] });
+
+          const [{ data: supaDirectMsgs, error: supaErr }, { data: supaGroupMsgs }] = await Promise.all([directPromise, groupPromise]);
           if (supaErr) throw supaErr;
+
+          const supaBatchToCache: any[] = [];
           (supaDirectMsgs || []).forEach((sm: any) => {
             messagesMap.set(sm.id, sm);
-            localDB.messages.put(sm).catch(() => {});
+            supaBatchToCache.push(sm);
           });
-
-          if (groupIds.length > 0) {
-            const { data: supaGroupMsgs } = await supabase
-              .from('messages')
-              .select('*')
-              .in('receiver_id', groupIds)
-              .order('created_at', { ascending: false })
-              .limit(60);
-
-            (supaGroupMsgs || []).forEach((gm: any) => {
-              messagesMap.set(gm.id, gm);
-              localDB.messages.put(gm).catch(() => {});
-            });
+          (supaGroupMsgs || []).forEach((gm: any) => {
+            messagesMap.set(gm.id, gm);
+            supaBatchToCache.push(gm);
+          });
+          if (supaBatchToCache.length > 0) {
+            localDB.messages.bulkPut(supaBatchToCache).catch(() => {});
           }
         } catch (supaErr) {
           console.warn('Supabase contacts messages query error:', supaErr);
@@ -1525,9 +1573,9 @@ const Messages: React.FC = () => {
 
         if (allContactIds.length === 0) return [];
 
-        // 7. Resolve profiles: Use localDB.conversations and localDB.users first, then Supabase (+ smart backfill if missing)
+        // 7. Resolve profiles in batch: localDB.conversations -> batched localDB.users.anyOf -> Supabase batch
         const profilesMap = new Map<string, any>();
-        const missingIds: string[] = [];
+        const needDexieLookup: string[] = [];
 
         fetchedGroups.forEach(g => {
           profilesMap.set(g.id, {
@@ -1555,36 +1603,38 @@ const Messages: React.FC = () => {
               is_verified: !!conv.is_verified,
               is_group: !!conv.is_group
             });
-            continue;
-          }
-
-          try {
-            const cachedUser = await localDB.users.get(cid);
-            if (cachedUser && (cachedUser.display_name || cachedUser.name || cachedUser.username)) {
-              const disp = cachedUser.display_name || cachedUser.name || (cachedUser.username ? `@${cachedUser.username}` : 'User');
-              profilesMap.set(cid, {
-                id: cid,
-                display_name: disp,
-                name: disp,
-                avatar_url: cachedUser.avatar_url || cachedUser.avatar || '',
-                avatar: cachedUser.avatar_url || cachedUser.avatar || '',
-                username: cachedUser.username || '',
-                is_verified: !!cachedUser.is_verified
-              });
-            } else {
-              missingIds.push(cid);
-            }
-          } catch (_) {
-            missingIds.push(cid);
+          } else {
+            needDexieLookup.push(cid);
           }
         }
 
+        if (needDexieLookup.length > 0) {
+          try {
+            const cachedUsers = await localDB.users.where('id').anyOf(needDexieLookup).toArray();
+            cachedUsers.forEach((cachedUser: any) => {
+              if (cachedUser?.id && (cachedUser.display_name || cachedUser.name || cachedUser.username)) {
+                const disp = cachedUser.display_name || cachedUser.name || (cachedUser.username ? `@${cachedUser.username}` : 'User');
+                profilesMap.set(cachedUser.id, {
+                  id: cachedUser.id,
+                  display_name: disp,
+                  name: disp,
+                  avatar_url: cachedUser.avatar_url || cachedUser.avatar || '',
+                  avatar: cachedUser.avatar_url || cachedUser.avatar || '',
+                  username: cachedUser.username || '',
+                  is_verified: !!cachedUser.is_verified
+                });
+              }
+            });
+          } catch (_) {}
+        }
+
+        const missingIds = needDexieLookup.filter((cid) => !profilesMap.has(cid));
         if (missingIds.length > 0) {
           const fetchedMissing = await fetchProfilesBatchSmart(missingIds);
           fetchedMissing.forEach((d, id) => {
             const dispName = d.display_name || d.name || (d.username ? `@${d.username}` : 'User');
             const avUrl = d.avatar_url || d.avatar || '';
-            const profObj = {
+            profilesMap.set(id, {
               id,
               display_name: dispName,
               name: dispName,
@@ -1596,8 +1646,7 @@ const Messages: React.FC = () => {
               members: d.members,
               admin_id: d.admin_id,
               email: d.email
-            };
-            profilesMap.set(id, profObj);
+            });
           });
         }
 
@@ -1631,7 +1680,9 @@ const Messages: React.FC = () => {
           return unreadFromMsgs;
         });
 
-        // 10. Construct full contact objects and update local conversation storage
+        const convsToPersist: any[] = [];
+
+        // 10. Construct full contact objects and prepare batched local conversation persistence
         const contactsWithMessages = allContactIds.map((cid: string) => {
           const profile = profilesMap.get(cid) || {
             id: cid,
@@ -1651,25 +1702,38 @@ const Messages: React.FC = () => {
           );
           const convUnread = unreadFromMsgs[cid] || 0;
 
-          // WhatsApp permanent save: Guarantee that every contacted user stays in IndexedDB without fabricating empty timestamps
-          saveLocalConversation({
+          const existingConv = localConvsMap.get(cid);
+          const resolvedLastMsg = lastMsg || existingConv?.last_message;
+          const resolvedLastTime =
+            lastMsg?.created_at ||
+            existingConv?.last_message_time ||
+            '';
+          const parsedMs = resolvedLastTime ? new Date(resolvedLastTime).getTime() : 0;
+
+          convsToPersist.push({
             id: cid,
             partner_id: cid,
-            display_name: profile.display_name || profile.name || 'User',
-            name: profile.name || profile.display_name || 'User',
-            username: profile.username || '',
-            avatar: profile.avatar || profile.avatar_url || '',
-            avatar_url: profile.avatar_url || profile.avatar || '',
-            is_verified: !!profile.is_verified,
-            is_group: !!profile.is_group,
-            ...(lastMsg ? {
-              last_message: lastMsg,
-              last_message_text: lastMsg.content || lastMsg.text || '',
-              last_message_time: lastMsg.created_at || ''
-            } : {}),
-            unread_count: convUnread
-          }).catch(() => {});
-          
+            display_name: profile.display_name || profile.name || existingConv?.display_name || 'User',
+            name: profile.name || profile.display_name || existingConv?.name || 'User',
+            username: profile.username || existingConv?.username || '',
+            avatar: profile.avatar || profile.avatar_url || existingConv?.avatar || '',
+            avatar_url: profile.avatar_url || profile.avatar || existingConv?.avatar_url || '',
+            is_verified: profile.is_verified ?? existingConv?.is_verified ?? false,
+            is_group: profile.is_group ?? existingConv?.is_group ?? false,
+            ...(resolvedLastMsg ? {
+              last_message: resolvedLastMsg,
+              last_message_text: resolvedLastMsg.content || resolvedLastMsg.text || existingConv?.last_message_text || '',
+              last_message_time: resolvedLastTime,
+              last_sender_id: resolvedLastMsg.sender_id || existingConv?.last_sender_id || ''
+            } : {
+              last_message_text: existingConv?.last_message_text || '',
+              last_message_time: existingConv?.last_message_time || '',
+              last_sender_id: existingConv?.last_sender_id || ''
+            }),
+            unread_count: convUnread,
+            updated_at: !isNaN(parsedMs) && parsedMs > 0 ? parsedMs : (existingConv?.updated_at || 0)
+          });
+
           return {
             ...profile,
             lastMessage: lastMsg,
@@ -1683,6 +1747,13 @@ const Messages: React.FC = () => {
             } : null
           };
         });
+
+        // Batch-persist all conversations in ONE IndexedDB transaction in background
+        if (convsToPersist.length > 0) {
+          setTimeout(() => {
+            localDB.conversations.bulkPut(convsToPersist).catch(() => {});
+          }, 80);
+        }
 
         // 11. Filter for deleted, unread, groups, or archived chats
         const deletedIds = JSON.parse(localStorage.getItem('deleted_chats_' + currentUser?.id) || '[]');
@@ -1701,12 +1772,12 @@ const Messages: React.FC = () => {
         return sortedContacts;
       } catch (err) {
         console.error("Critical contacts query error (handled gracefully):", err);
-        return [];
+        return dexieContactsSeed || [];
       }
     },
     enabled: !!currentUser,
-    staleTime: 60 * 1000, 
-    gcTime: Infinity,
+    staleTime: 5 * 60 * 1000,
+    gcTime: 1000 * 60 * 60 * 24 * 7,
   });
 
   const [messages, setMessages] = useState<any[]>([]);
@@ -1792,7 +1863,7 @@ const Messages: React.FC = () => {
     setActiveReactionMsgId(null);
     setIsMuted(localStorage.getItem(`muted_${selectedChat.id}`) === 'true');
 
-    const mergeIncomingMessages = (incomingMsgs: any[]) => {
+    const mergeIncomingMessages = (incomingMsgs: any[], skipDexieWrite = false) => {
       if (!incomingMsgs || incomingMsgs.length === 0) return;
 
       let finalDataToProcess: any[] = [];
@@ -1854,51 +1925,50 @@ const Messages: React.FC = () => {
 
       setTimeout(() => scrollRef.current?.scrollIntoView({ behavior: 'auto' }), 50);
 
-      // Async write to Dexie - guaranteed non-blocking UI
-      import('@/lib/dexie').then(({ localDB }) => {
-         const toSave = incomingMsgs.map(m => {
-            const chatIdStr = m.chat_id || m.chatId || [m.sender_id, m.receiver_id].sort().join('_');
-            const createdAtStr = typeof m.created_at === 'string' ? m.created_at : (m.created_at?.toDate ? m.created_at.toDate().toISOString() : new Date().toISOString());
-            return {
-              ...m,
-              id: m.id || m.tempId,
-              chat_id: chatIdStr,
-              chatId: chatIdStr,
-              created_at: createdAtStr
-            };
-
-         });
-         
-         if (toSave.length > 0) {
-           localDB.messages.bulkPut(toSave as any).catch(e => console.warn("Dexie bulkPut error in Messages:", e));
-         }
-      }).catch(console.warn);
+      // Async write to Dexie only for freshly received/fetched messages (skip re-writing cached rows back)
+      if (!skipDexieWrite) {
+        const toSave = incomingMsgs.map(m => {
+          const chatIdStr = m.chat_id || m.chatId || [m.sender_id, m.receiver_id].sort().join('_');
+          const createdAtStr = typeof m.created_at === 'string' ? m.created_at : (m.created_at?.toDate ? m.created_at.toDate().toISOString() : new Date().toISOString());
+          return {
+            ...m,
+            id: m.id || m.tempId,
+            chat_id: chatIdStr,
+            chatId: chatIdStr,
+            created_at: createdAtStr
+          };
+        });
+        if (toSave.length > 0) {
+          localDB.messages.bulkPut(toSave as any).catch(e => console.warn("Dexie bulkPut error in Messages:", e));
+        }
+      }
 
       // Check for incoming unread messages and mark them as read
       const unreadCount = finalDataToProcess.filter((m: any) => m.sender_id === selectedChat.id && !m.is_read).length;
       if (unreadCount > 0) {
-        // Play notification sound and vibrate
-        const isLocallyMuted = localStorage.getItem(`muted_${selectedChat.id}`) === 'true';
-        if (!isLocallyMuted) {
-          try {
-            if ('vibrate' in navigator) navigator.vibrate(200);
-            const AudioContext = window.AudioContext || (window as any).webkitAudioContext;
-            if (AudioContext) {
-              const ctx = new AudioContext();
-              const osc = ctx.createOscillator();
-              const gain = ctx.createGain();
-              osc.connect(gain);
-              gain.connect(ctx.destination);
-              osc.type = 'sine';
-              osc.frequency.setValueAtTime(600, ctx.currentTime);
-              osc.frequency.exponentialRampToValueAtTime(1000, ctx.currentTime + 0.1);
-              gain.gain.setValueAtTime(0, ctx.currentTime);
-              gain.gain.linearRampToValueAtTime(0.5, ctx.currentTime + 0.05);
-              gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.5);
-              osc.start(ctx.currentTime);
-              osc.stop(ctx.currentTime + 0.5);
-            }
-          } catch(e) {}
+        if (!skipDexieWrite) {
+          const isLocallyMuted = localStorage.getItem(`muted_${selectedChat.id}`) === 'true';
+          if (!isLocallyMuted) {
+            try {
+              if ('vibrate' in navigator) navigator.vibrate(200);
+              const AudioContext = window.AudioContext || (window as any).webkitAudioContext;
+              if (AudioContext) {
+                const ctx = new AudioContext();
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(600, ctx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(1000, ctx.currentTime + 0.1);
+                gain.gain.setValueAtTime(0, ctx.currentTime);
+                gain.gain.linearRampToValueAtTime(0.5, ctx.currentTime + 0.05);
+                gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.5);
+                osc.start(ctx.currentTime);
+                osc.stop(ctx.currentTime + 0.5);
+              }
+            } catch(e) {}
+          }
         }
 
         queryClient.invalidateQueries({ queryKey: ['unreadCounts'] });
@@ -1912,9 +1982,7 @@ const Messages: React.FC = () => {
       if (unreadIds.length > 0) {
         sendP2PSignal({ type: 'SEEN', msgIds: unreadIds });
         Promise.resolve(supabase.from('messages').update({ is_read: true }).in('id', unreadIds)).catch(console.warn);
-        unreadIds.forEach(id => {
-          localDB.messages.update(id, { is_read: true }).catch(() => {});
-        });
+        Promise.all(unreadIds.map(id => localDB.messages.update(id, { is_read: true }).catch(() => {}))).catch(() => {});
         const store = useGlobalStore.getState();
         const readSet = new Set(unreadIds);
         const updatedStoreMsgs = store.messages.map(m => (readSet.has(m.id) ? { ...m, is_read: true } : m));
@@ -1937,27 +2005,30 @@ const Messages: React.FC = () => {
         ? selectedChat.id
         : [currentUser.id, selectedChat.id].sort().join('_');
 
-      // 1. WhatsApp-Style Dexie IndexedDB 0ms Instant Cache Load
+      // 1. WhatsApp-Style Indexed Dexie Lookup (O(log N) instead of full-table scan)
       let cachedMessages: any[] = [];
       try {
         if (selectedChat.is_group) {
           cachedMessages = await localDB.messages
-            .filter((m: any) => m.receiver_id === selectedChat.id)
+            .where('receiver_id')
+            .equals(selectedChat.id)
             .toArray();
         } else {
-          cachedMessages = await localDB.messages
-            .filter((m: any) =>
-              (m.sender_id === currentUser.id && m.receiver_id === selectedChat.id) ||
-              (m.sender_id === selectedChat.id && m.receiver_id === currentUser.id) ||
-              m.chat_id === chatId ||
-              m.chatId === chatId
-            )
-            .toArray();
+          const [byChatId, fromPartner, toPartner] = await Promise.all([
+            localDB.messages.where('chat_id').equals(chatId).toArray().catch(() => []),
+            localDB.messages.where('sender_id').equals(selectedChat.id).filter((m: any) => m.receiver_id === currentUser.id).toArray().catch(() => []),
+            localDB.messages.where('receiver_id').equals(selectedChat.id).filter((m: any) => m.sender_id === currentUser.id).toArray().catch(() => []),
+          ]);
+          const dedup = new Map<string, any>();
+          [...byChatId, ...fromPartner, ...toPartner].forEach((m: any) => {
+            if (m?.id) dedup.set(m.id, m);
+          });
+          cachedMessages = Array.from(dedup.values());
         }
 
         if (cachedMessages.length > 0) {
           cachedMessages.sort((a, b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime());
-          mergeIncomingMessages(cachedMessages);
+          mergeIncomingMessages(cachedMessages, true);
         }
       } catch (e) {
         console.warn('Error reading local Dexie cache:', e);
@@ -2213,6 +2284,7 @@ const Messages: React.FC = () => {
       return rel?.status === 'blocked' ? rel : null;
     },
     enabled: !!selectedChat && !!currentUser,
+    staleTime: 5 * 60 * 1000,
   });
 
   const isBlocked = !!blockData;
@@ -2276,18 +2348,25 @@ const Messages: React.FC = () => {
     modesToSync.forEach(mode => {
       queryClient.setQueryData(['contacts', mode], (old: any) => {
         if (!Array.isArray(old)) return old;
+        let hasAnyChange = false;
         const updated = old.map((c: any) => {
           const storeLast = latestByPartner.get(c.id);
           const currentLastTime = getChatTimestamp(c);
           const storeLastTime = storeLast ? toMillisSafe(storeLast.created_at) : 0;
-          const nextLast = storeLastTime > currentLastTime ? storeLast : c.lastMessage;
+          const nextUnread = unreadByPartner[c.id] || 0;
+          const lastChanged = storeLastTime > currentLastTime;
+          const unreadChanged = (c.unreadCount || 0) !== nextUnread;
+          if (!lastChanged && !unreadChanged) return c;
+          hasAnyChange = true;
+          const nextLast = lastChanged ? storeLast : c.lastMessage;
           return {
             ...c,
             lastMessage: nextLast,
             last_message_time: nextLast?.created_at || c.last_message_time || '',
-            unreadCount: unreadByPartner[c.id] || 0
+            unreadCount: nextUnread
           };
         });
+        if (!hasAnyChange) return old;
         return sortContactsWhatsApp(updated, unreadByPartner, pinnedChats);
       });
     });

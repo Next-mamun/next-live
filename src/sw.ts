@@ -8,9 +8,9 @@ import { CacheableResponsePlugin } from 'workbox-cacheable-response';
 
 declare let self: ServiceWorkerGlobalScope;
 
-const SW_VERSION = (import.meta as any).env?.VITE_BUILD_TIME || 'v2';
-const HTML_SHELL_CACHE = 'next-html-shell-v2';
-const ASSETS_CACHE = 'next-assets-v2';
+const SW_VERSION = (import.meta as any).env?.VITE_BUILD_TIME || 'v3';
+const HTML_SHELL_CACHE = `next-html-shell-${SW_VERSION}`;
+const ASSETS_CACHE = `next-assets-${SW_VERSION}`;
 const SW_META_CACHE = 'next-sw-meta';
 
 self.skipWaiting();
@@ -45,7 +45,7 @@ self.addEventListener('install', (event) => {
   })());
 });
 
-// Purge stale precaches from legacy versions and rescue stuck white-screen clients once
+// Purge stale precaches and old build caches on update while keeping current build shell & assets intact
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     try {
@@ -133,11 +133,11 @@ registerRoute(
   })
 );
 
-// Cache content-hashed JS/CSS assets ONLY when response is genuine JS/CSS (never cache HTML 404 fallback pages!)
+// Cache content-hashed JS/CSS/font assets ONLY when response is genuine asset (never cache HTML 404 fallback pages!)
 registerRoute(
   ({ url, request }) =>
     url.pathname.startsWith('/assets/') &&
-    (request.destination === 'script' || request.destination === 'style' || /\.(js|css)$/i.test(url.pathname)) &&
+    (request.destination === 'script' || request.destination === 'style' || request.destination === 'font' || /\.(js|css|woff2?|svg|png|webp)$/i.test(url.pathname)) &&
     !url.pathname.includes('group1-shard'),
   new CacheFirst({
     cacheName: ASSETS_CACHE,
@@ -151,8 +151,8 @@ registerRoute(
         },
       },
       new ExpirationPlugin({
-        maxEntries: 60,
-        maxAgeSeconds: 14 * 24 * 60 * 60,
+        maxEntries: 180,
+        maxAgeSeconds: 30 * 24 * 60 * 60,
       }),
     ],
   })

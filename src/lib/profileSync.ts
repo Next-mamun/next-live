@@ -173,39 +173,89 @@ export const ensureUniqueUsername = async (rawBase: string, currentUserId?: stri
   return `${sanitized.slice(0, 16)}_${Date.now().toString(36).slice(-4)}`;
 };
 
+const PROFILE_MEM_TTL_MS = 2 * 60 * 1000;
+const profileMemoryCache = new Map<string, { data: any; ts: number }>();
+
+const getFreshMemoryProfile = (id: string) => {
+  const entry = profileMemoryCache.get(id);
+  if (!entry) return null;
+  if (Date.now() - entry.ts > PROFILE_MEM_TTL_MS) {
+    profileMemoryCache.delete(id);
+    return null;
+  }
+  return entry.data;
+};
+
+const setMemoryProfile = (id: string, data: any) => {
+  if (!id || !data) return;
+  profileMemoryCache.set(id, { data, ts: Date.now() });
+};
+
+const normalizeUserForDexie = (p: any) => {
+  const disp = p.display_name || p.name || (p.username ? `@${p.username}` : 'User');
+  return {
+    id: p.id,
+    name: disp,
+    display_name: disp,
+    username: p.username || '',
+    avatar: p.avatar_url || p.avatar || '',
+    avatar_url: p.avatar_url || p.avatar || '',
+    cover_url: p.cover_url || '',
+    bio: p.bio || '',
+    email: p.email || '',
+    is_verified: Boolean(p.is_verified),
+    created_at: p.created_at ? toIsoStringSafe(p.created_at) : undefined,
+  };
+};
+
 /**
  * Cache normalized user in Dexie localDB.
  */
 export const cacheUserInDexie = async (p: any) => {
   if (!p?.id) return;
   try {
-    const disp = p.display_name || p.name || (p.username ? `@${p.username}` : 'User');
-    await localDB.users.put({
-      id: p.id,
-      name: disp,
-      display_name: disp,
-      username: p.username || '',
-      avatar: p.avatar_url || p.avatar || '',
-      avatar_url: p.avatar_url || p.avatar || '',
-      cover_url: p.cover_url || '',
-      bio: p.bio || '',
-      email: p.email || '',
-      is_verified: Boolean(p.is_verified),
-      created_at: p.created_at ? toIsoStringSafe(p.created_at) : undefined,
-    });
+    setMemoryProfile(p.id, p);
+    await localDB.users.put(normalizeUserForDexie(p));
   } catch {}
 };
 
 /**
- * Fetches a profile from Dexie -> Supabase -> (fallback only if missing) Firestore, then syncs back to Supabase.
+ * Batch cache normalized users in a single Dexie transaction.
  */
-export const fetchProfileSmart = async (userId: string): Promise<any | null> => {
+export const cacheUsersBatchInDexie = async (profiles: any[]) => {
+  if (!Array.isArray(profiles) || profiles.length === 0) return;
+  try {
+    const valid = profiles.filter((p) => p?.id);
+    if (valid.length === 0) return;
+    valid.forEach((p) => setMemoryProfile(p.id, p));
+    await localDB.users.bulkPut(valid.map(normalizeUserForDexie));
+  } catch {}
+};
+
+/**
+ * Fetches a profile from Memory -> (optional Dexie) -> Supabase -> Firestore, then caches locally.
+ */
+export const fetchProfileSmart = async (userId: string, preferLocalCache = false): Promise<any | null> => {
   if (!userId) return null;
+
+  const memHit = getFreshMemoryProfile(userId);
+  if (memHit) return memHit;
+
+  if (preferLocalCache) {
+    try {
+      const cached = await localDB.users.get(userId);
+      if (cached && (cached.display_name || cached.name || cached.username)) {
+        setMemoryProfile(userId, cached);
+        return cached;
+      }
+    } catch {}
+  }
 
   try {
     const { data } = await supabase.from('profiles').select('*').eq('id', userId).maybeSingle();
     if (data) {
-      await cacheUserInDexie(data);
+      setMemoryProfile(userId, data);
+      cacheUserInDexie(data).catch(() => {});
       return data;
     }
   } catch {}
@@ -214,7 +264,8 @@ export const fetchProfileSmart = async (userId: string): Promise<any | null> => 
     const fbSnap = await getDoc(doc(db, 'profiles', userId));
     if (fbSnap.exists()) {
       const profile = { id: fbSnap.id, ...fbSnap.data() };
-      await cacheUserInDexie(profile);
+      setMemoryProfile(userId, profile);
+      cacheUserInDexie(profile).catch(() => {});
       syncProfileToSupabase(profile).catch(() => {});
       return profile;
     }
@@ -224,29 +275,43 @@ export const fetchProfileSmart = async (userId: string): Promise<any | null> => 
 };
 
 /**
- * Batch fetches missing profiles from Supabase first, falling back to Firestore only for IDs missing in Supabase.
+ * Batch fetches missing profiles from Memory -> Supabase first, falling back to Firestore only for IDs missing in Supabase.
  */
 export const fetchProfilesBatchSmart = async (ids: string[]): Promise<Map<string, any>> => {
   const result = new Map<string, any>();
   const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
   if (uniqueIds.length === 0) return result;
 
+  const idsToFetch: string[] = [];
+  uniqueIds.forEach((id) => {
+    const memHit = getFreshMemoryProfile(id);
+    if (memHit) {
+      result.set(id, memHit);
+    } else {
+      idsToFetch.push(id);
+    }
+  });
+  if (idsToFetch.length === 0) return result;
+
+  const dexieBatch: any[] = [];
+
   // 1. Query Supabase in chunks
-  for (let i = 0; i < uniqueIds.length; i += 50) {
-    const chunk = uniqueIds.slice(i, i + 50);
+  for (let i = 0; i < idsToFetch.length; i += 50) {
+    const chunk = idsToFetch.slice(i, i + 50);
     try {
       const { data } = await supabase.from('profiles').select('*').in('id', chunk);
       if (data) {
         data.forEach((p: any) => {
           result.set(p.id, p);
-          cacheUserInDexie(p);
+          setMemoryProfile(p.id, p);
+          dexieBatch.push(p);
         });
       }
     } catch {}
   }
 
   // 2. Any IDs missing from Supabase -> lazy backfill from Firestore once
-  const stillMissing = uniqueIds.filter(id => !result.has(id));
+  const stillMissing = idsToFetch.filter(id => !result.has(id));
   if (stillMissing.length > 0) {
     for (let i = 0; i < stillMissing.length; i += 10) {
       const chunk = stillMissing.slice(i, i + 10);
@@ -256,11 +321,16 @@ export const fetchProfilesBatchSmart = async (ids: string[]): Promise<Map<string
         snap.docs.forEach(d => {
           const prof = { id: d.id, ...d.data() };
           result.set(d.id, prof);
-          cacheUserInDexie(prof);
+          setMemoryProfile(d.id, prof);
+          dexieBatch.push(prof);
           syncProfileToSupabase(prof).catch(() => {});
         });
       } catch {}
     }
+  }
+
+  if (dexieBatch.length > 0) {
+    cacheUsersBatchInDexie(dexieBatch).catch(() => {});
   }
 
   return result;

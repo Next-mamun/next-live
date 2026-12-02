@@ -272,21 +272,37 @@ export const useGlobalStore = create<GlobalState>()(
         }
 
         const runFetch = async () => {
-          const { feedPosts, deletedPostIds } = get();
+          const { feedPosts, deletedPostIds, lastFeedFetch } = get();
           const deletedSet = new Set(deletedPostIds || []);
 
-          try {
-            set({ postsLoading: true, postsError: null });
+          // Respect 5-minute fresh cache TTL across route hops so returning Home does not burn read quota
+          if (
+            !loadMore &&
+            !forceRefresh &&
+            feedPosts.length > 0 &&
+            lastFeedFetch &&
+            Date.now() - lastFeedFetch < 5 * 60 * 1000
+          ) {
+            return;
+          }
 
+          let hasLocalFeed = feedPosts.length > 0;
+
+          try {
             // 1. Instant hydration from Dexie on initial paint regardless of activeDB
-            if (!loadMore && !forceRefresh && feedPosts.length === 0) {
+            if (!loadMore && !forceRefresh && !hasLocalFeed) {
               try {
                 const localPosts = await localDB.posts.orderBy('created_at').reverse().limit(INITIAL_FEED_POOL).toArray();
                 const visibleLocal = localPosts.filter((p: any) => p?.id && !deletedSet.has(p.id));
                 if (visibleLocal.length > 0) {
-                  set({ feedPosts: visibleLocal as any, hasMorePosts: true });
+                  hasLocalFeed = true;
+                  set({ feedPosts: visibleLocal as any, hasMorePosts: true, postsLoading: false, postsError: null });
                 }
               } catch {}
+            }
+
+            if (!hasLocalFeed || loadMore || forceRefresh) {
+              set({ postsLoading: true, postsError: null });
             }
 
             const { clearDBFallback, getActiveDB, switchDB } = await import('@/lib/dbHelper');
@@ -594,11 +610,16 @@ export const useGlobalStore = create<GlobalState>()(
         };
         messageUnsub = cleanup;
 
-        // 1. Check local Dexie first for instant load
+        // 1. Check local Dexie first for instant load (indexed recent slice instead of full table scan)
         localDB.messages.count().then(async count => {
           if (cancelled) return;
           if (count > 0) {
-            const localMsgs = await localDB.messages.toArray();
+            const localMsgs = await localDB.messages
+              .orderBy('created_at')
+              .reverse()
+              .limit(120)
+              .toArray()
+              .catch(() => localDB.messages.toArray());
             if (cancelled) return;
             const unread = countUnreadMessages(localMsgs, userId);
             set({ messages: localMsgs, unreadMessagesCount: unread });
@@ -933,10 +954,10 @@ export const useGlobalStore = create<GlobalState>()(
       storage: createJSONStorage(() => idbStorage),
       partialize: (state) => ({ 
         currentUser: state.currentUser, 
-        feedPosts: state.feedPosts, 
+        feedPosts: Array.isArray(state.feedPosts) ? state.feedPosts.slice(0, 30) : [], 
         lastFeedFetch: state.lastFeedFetch,
-        messages: state.messages,
-        notifications: state.notifications,
+        messages: Array.isArray(state.messages) ? state.messages.slice(0, 100) : [],
+        notifications: Array.isArray(state.notifications) ? state.notifications.slice(0, 50) : [],
         unreadMessagesCount: state.unreadMessagesCount,
         unreadNotificationsCount: state.unreadNotificationsCount
       }),
