@@ -3,6 +3,8 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { supabase } from '@/lib/supabase';
 import { auth } from '@/lib/firebase'; // Retaining Firebase Auth
+import { getFirebaseIdToken } from '@/lib/clientAuth';
+import { useGlobalStore } from '@/store/useGlobalStore';
 import { Send, Loader2 } from 'lucide-react';
 
 export interface ChatWindowProps {
@@ -197,20 +199,59 @@ export default function ChatWindow({
     }
 
     try {
-      const { data, error: insertErr } = await supabase
+      const insertRow = {
+        sender_id: currentUserId,
+        receiver_id: recipientId,
+        text: trimmed,
+        created_at: timestamp,
+      };
+
+      let { data, error: insertErr } = await supabase
         .from('messages')
-        .insert({
-          sender_id: currentUserId,
-          receiver_id: recipientId,
-          text: trimmed,
-          created_at: timestamp,
-        })
+        .insert(insertRow)
         .select()
         .single();
 
       if (insertErr) {
-        console.error('Supabase message insert error:', insertErr);
-        setError('Failed to deliver message.');
+        const rawErrText = `${(insertErr as any)?.message || ''} ${(insertErr as any)?.error || ''} ${(insertErr as any)?.details || ''} ${JSON.stringify(insertErr || {})}`.toLowerCase();
+        const isAuthErr =
+          rawErrText.includes('authentication required') ||
+          rawErrText.includes('jwt expired') ||
+          Number((insertErr as any)?.status) === 401;
+
+        if (isAuthErr) {
+          const refreshed = await getFirebaseIdToken(3000, true);
+          if (refreshed) {
+            const retryRes = await supabase
+              .from('messages')
+              .insert(insertRow)
+              .select()
+              .single();
+            data = retryRes.data;
+            insertErr = retryRes.error;
+          }
+        }
+      }
+
+      if (insertErr) {
+        const rawErrText = `${(insertErr as any)?.message || ''} ${(insertErr as any)?.error || ''} ${(insertErr as any)?.details || ''} ${JSON.stringify(insertErr || {})}`.toLowerCase();
+        const isAuthErr =
+          rawErrText.includes('authentication required') ||
+          rawErrText.includes('jwt expired') ||
+          Number((insertErr as any)?.status) === 401;
+
+        if (isAuthErr) {
+          setMessages((prev) => prev.filter((m) => m.id !== tempId && m.tempId !== tempId));
+          setInputText(trimmed);
+          setError('Session expired — please sign in again to send messages.');
+          const store = useGlobalStore.getState();
+          if (!store.isAuthModalOpen) {
+            store.openAuthModal(undefined, 'Session expired — please sign in again to send messages.');
+          }
+        } else {
+          console.error('Supabase message insert error:', insertErr);
+          setError('Failed to deliver message.');
+        }
       } else if (data) {
         setMessages((prev) =>
           prev.map((m) => (m.id === tempId || m.tempId === tempId ? (data as SupabaseMessage) : m))

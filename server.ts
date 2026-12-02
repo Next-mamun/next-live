@@ -135,6 +135,7 @@ async function startServer() {
     const isPrivateRead =
       rawPath.startsWith('/rest/v1/messages') ||
       rawPath.startsWith('/rest/v1/friendships') ||
+      rawPath.startsWith('/rest/v1/user_contacts') ||
       rawPath.startsWith('/rest/v1/rpc/');
 
     if (isMutation || isPrivateRead) {

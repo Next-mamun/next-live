@@ -33,7 +33,7 @@ export const useNetworkReconciliation = (userId?: string | null) => {
           console.log(`[Offline Sync] Found ${unsyncedMessages.length} unsynced messages to retry.`);
           for (const msg of unsyncedMessages) {
             try {
-              await dualWriteMessage(msg);
+              await dualWriteMessage(msg, { suppressAuthPrompt: true });
             } catch (err) {
               console.warn('[Offline Sync] Retry failed for message:', msg.id, err);
             }

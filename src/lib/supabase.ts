@@ -134,24 +134,38 @@ const resilientSupabaseFetch: typeof fetch = async (input, init) => {
     }
   }
 
-  const attachFirebaseProxyHeader = async (baseInit: RequestInit): Promise<RequestInit> => {
+  const attachFirebaseProxyHeader = async (
+    baseInit: RequestInit,
+    forceRefresh = false
+  ): Promise<{ init: RequestInit; hasToken: boolean }> => {
     try {
       const { getFirebaseIdToken } = await import('./clientAuth');
-      const fbToken = await getFirebaseIdToken(1200);
-      if (!fbToken) return baseInit;
+      const fbToken = await getFirebaseIdToken(3000, forceRefresh);
+      if (!fbToken) return { init: baseInit, hasToken: false };
       const mergedHeaders = new Headers(baseInit.headers || undefined);
       mergedHeaders.set('x-firebase-token', fbToken);
-      return { ...baseInit, headers: mergedHeaders };
+      return { init: { ...baseInit, headers: mergedHeaders }, hasToken: true };
     } catch {
-      return baseInit;
+      return { init: baseInit, hasToken: false };
     }
+  };
+
+  const fetchProxyWithAuthRetry = async (): Promise<Response> => {
+    const firstAttempt = await attachFirebaseProxyHeader(normalizedInit, false);
+    const res = await fetchWithTimeout(proxyUrl, firstAttempt.init, 12000);
+    if (res.status === 401) {
+      const retryAttempt = await attachFirebaseProxyHeader(normalizedInit, true);
+      if (retryAttempt.hasToken) {
+        return await fetchWithTimeout(proxyUrl, retryAttempt.init, 12000);
+      }
+    }
+    return res;
   };
 
   // If direct domain recently stalled/blocked on this carrier, use same-origin proxy immediately
   if (Date.now() < getProxyFallbackUntil()) {
     try {
-      const proxyInit = await attachFirebaseProxyHeader(normalizedInit);
-      return await fetchWithTimeout(proxyUrl, proxyInit, 12000);
+      return await fetchProxyWithAuthRetry();
     } catch {
       // If proxy itself hiccupped, clear flag and fall through to direct try
       setProxyFallbackUntil(0);
@@ -166,8 +180,7 @@ const resilientSupabaseFetch: typeof fetch = async (input, init) => {
     }
     // BD carrier / restricted Wi-Fi likely blocking/dropping *.supabase.co -> fail over cleanly to /api/supabase-proxy for 30m
     setProxyFallbackUntil(Date.now() + 30 * 60 * 1000);
-    const proxyInit = await attachFirebaseProxyHeader(normalizedInit);
-    return await fetchWithTimeout(proxyUrl, proxyInit, 12000);
+    return await fetchProxyWithAuthRetry();
   }
 };
 

@@ -2984,15 +2984,22 @@ const Messages: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['notifications', selectedChat.id] });
 
     } catch(e: any) {
-      // Queue in offline outbox for automatic retry when connectivity returns
+      const isAuthErr =
+        e?.code === 'AUTH_REQUIRED' ||
+        String(e?.message || '').toLowerCase().includes('authentication required');
+      // Queue in outbox so the message is not lost while offline or waiting for re-auth
       try {
         const outboxKey = 'offline_outbox_' + currentUser!.id;
         const queued = JSON.parse(localStorage.getItem(outboxKey) || '[]');
         queued.push({ newMessage, optimisticMsg });
         localStorage.setItem(outboxKey, JSON.stringify(queued.slice(-50)));
-        toast.info('Offline — message queued to send automatically');
+        if (isAuthErr) {
+          toast.error('Session expired — please sign in again to send messages.');
+        } else {
+          toast.info('Offline — message queued to send automatically');
+        }
       } catch (_) {
-        toast.error('Failed to send message: ' + e.message);
+        toast.error('Failed to send message: ' + (e?.message || 'Unknown error'));
       }
     }
   };
@@ -3012,7 +3019,7 @@ const Messages: React.FC = () => {
       const remaining: any[] = [];
       for (const item of queued) {
         try {
-          await dualWriteMessage(item.newMessage);
+          await dualWriteMessage(item.newMessage, { suppressAuthPrompt: true });
           setMessages(prev => prev.map(m => m.id === item.newMessage.id ? { ...m, is_pending: false } : m));
         } catch (_) {
           remaining.push(item);

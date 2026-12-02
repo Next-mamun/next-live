@@ -9,20 +9,38 @@ export interface VerifiedCaller {
 
 const rateLimitStore = new Map<string, { count: number; resetAt: number }>();
 
+const DEFAULT_FIREBASE_PROJECT_ID = 'next-489515';
+
+export function getExpectedFirebaseProjectId(): string {
+  const envProj =
+    process.env.FIREBASE_PROJECT_ID ||
+    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID ||
+    process.env.VITE_FIREBASE_PROJECT_ID;
+  if (typeof envProj === 'string' && envProj.trim()) {
+    return envProj.trim();
+  }
+
+  try {
+    const cfgPath = path.join(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      if (typeof parsed?.projectId === 'string' && parsed.projectId.trim()) {
+        return parsed.projectId.trim();
+      }
+    }
+  } catch {
+    // Ignore config read errors
+  }
+
+  return DEFAULT_FIREBASE_PROJECT_ID;
+}
+
 export function ensureFirebaseAdmin(): admin.app.App | null {
   if (admin.apps.length > 0) {
     return admin.app();
   }
 
-  let projectId: string | undefined;
-  try {
-    const cfgPath = path.join(process.cwd(), 'firebase-applet-config.json');
-    if (fs.existsSync(cfgPath)) {
-      projectId = JSON.parse(fs.readFileSync(cfgPath, 'utf8')).projectId;
-    }
-  } catch {
-    // Ignore config read errors
-  }
+  const projectId = getExpectedFirebaseProjectId();
 
   let serviceAccount: any = null;
   const serviceAccountVar = process.env.FIREBASE_SERVICE_ACCOUNT;
@@ -47,13 +65,26 @@ export function ensureFirebaseAdmin(): admin.app.App | null {
     if (serviceAccount) {
       return admin.initializeApp({
         credential: admin.credential.cert(serviceAccount),
-        ...(projectId ? { projectId } : {}),
+        projectId,
       });
     }
-    return admin.initializeApp(projectId ? { projectId } : undefined);
+    return admin.initializeApp({ projectId });
   } catch (e) {
     console.error('Firebase Admin init warning:', e);
     return admin.apps.length > 0 ? admin.app() : null;
+  }
+}
+
+function getTokenVerifierApp(): admin.app.App | null {
+  const verifierName = 'next-token-verifier';
+  const existing = admin.apps.find((a) => a?.name === verifierName);
+  if (existing) return existing;
+
+  const projectId = getExpectedFirebaseProjectId();
+  try {
+    return admin.initializeApp({ projectId }, verifierName);
+  } catch {
+    return admin.apps.find((a) => a?.name === verifierName) || ensureFirebaseAdmin();
   }
 }
 
@@ -112,7 +143,7 @@ export async function verifyFirebaseCaller(req: any, customHeaderName?: string):
     return null;
   }
 
-  const app = ensureFirebaseAdmin();
+  const app = getTokenVerifierApp() || ensureFirebaseAdmin();
   if (!app) return null;
 
   try {
@@ -122,7 +153,8 @@ export async function verifyFirebaseCaller(req: any, customHeaderName?: string):
       uid: decoded.uid,
       email: typeof decoded.email === 'string' ? decoded.email : undefined,
     };
-  } catch {
+  } catch (err: any) {
+    console.warn('[auth] verifyIdToken rejected caller:', err?.code || err?.message || 'invalid_token');
     return null;
   }
 }

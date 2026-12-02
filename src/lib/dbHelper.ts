@@ -108,7 +108,10 @@ export const dualWritePost = async (postData: any) => {
 /**
  * Writes a chat message directly to Dexie (instant local cache) and Supabase `messages` (100% Supabase, no Firestore).
  */
-export const writeSupabaseMessage = async (messageData: any) => {
+export const writeSupabaseMessage = async (
+  messageData: any,
+  options?: { suppressAuthPrompt?: boolean }
+) => {
   const msgRefId = messageData.id || safeUuid();
 
   let createdAtStr = new Date().toISOString();
@@ -189,8 +192,54 @@ export const writeSupabaseMessage = async (messageData: any) => {
     created_at: createdAtStr
   };
 
-  const { error } = await supabase.from('messages').insert(supabaseRow);
+  let { error } = await supabase.from('messages').insert(supabaseRow);
+
   if (error) {
+    const rawErrText = `${(error as any)?.message || ''} ${(error as any)?.error || ''} ${(error as any)?.details || ''} ${JSON.stringify(error || {})}`.toLowerCase();
+    const isAuthError =
+      rawErrText.includes('authentication required') ||
+      rawErrText.includes('jwt expired') ||
+      Number((error as any)?.status) === 401;
+
+    if (isAuthError) {
+      try {
+        const { getFirebaseIdToken } = await import('./clientAuth');
+        const refreshedToken = await getFirebaseIdToken(3000, true);
+        if (refreshedToken) {
+          const retryRes = await supabase.from('messages').insert(supabaseRow);
+          error = retryRes.error;
+        }
+      } catch {}
+    }
+  }
+
+  if (error) {
+    try {
+      await localDB.messages.update(msgRefId, { synced: false } as any);
+    } catch {}
+
+    const rawErrText = `${(error as any)?.message || ''} ${(error as any)?.error || ''} ${(error as any)?.details || ''} ${JSON.stringify(error || {})}`.toLowerCase();
+    const isAuthError =
+      rawErrText.includes('authentication required') ||
+      rawErrText.includes('jwt expired') ||
+      Number((error as any)?.status) === 401;
+
+    if (isAuthError) {
+      console.warn('Supabase message insert requires Firebase authentication.');
+      if (!options?.suppressAuthPrompt && typeof window !== 'undefined') {
+        try {
+          const { useGlobalStore } = await import('@/store/useGlobalStore');
+          const store = useGlobalStore.getState();
+          if (!store.isAuthModalOpen) {
+            store.openAuthModal(undefined, 'Session expired — please sign in again to send messages.');
+          }
+        } catch {}
+      }
+      const authErr: any = new Error('Session expired — please sign in again to send messages.');
+      authErr.code = 'AUTH_REQUIRED';
+      throw authErr;
+    }
+
     console.error('Supabase message insert error:', error);
     throw error;
   }
