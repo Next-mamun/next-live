@@ -25,17 +25,20 @@ import { localDB, LocalFriend } from '@/lib/dexie';
 import { SuggestedContactFriendsSection } from '@/components/SuggestedContactFriendsSection';
 import {
   ContactFriendSuggestion,
+  ContactsBridgeMode,
   ContactsSyncMeta,
   detectContactSyncEnvironment,
   detectDefaultCountryDialCode,
   getCachedContactHashes,
   getContactsSyncMeta,
   hasAndroidContactPermission,
+  isAndroidWebViewEnv,
   requestAndroidContactsPermission,
   saveContactsSyncMeta,
   syncAndMatchContacts,
   findMatchingFriendsFromHashes,
 } from '@/services/contactsSyncService';
+import { openAndroidAppSettings } from '@/services/permissionsService';
 import { toast } from 'sonner';
 
 const Friends: React.FC = () => {
@@ -52,7 +55,9 @@ const Friends: React.FC = () => {
   const [localAcceptedRequests, setLocalAcceptedRequests] = useState<Record<string, boolean>>({});
   const [localDeletedRequests, setLocalDeletedRequests] = useState<Record<string, boolean>>({});
 
-  const contactBridgeMode = useMemo(() => detectContactSyncEnvironment(), []);
+  const [contactBridgeMode, setContactBridgeMode] = useState<ContactsBridgeMode>(() =>
+    detectContactSyncEnvironment()
+  );
   const [contactSyncMeta, setContactSyncMeta] = useState<ContactsSyncMeta>(() =>
     getContactsSyncMeta(currentUser?.id)
   );
@@ -60,6 +65,7 @@ const Friends: React.FC = () => {
   const [isSyncingContacts, setIsSyncingContacts] = useState(false);
   const [contactsSyncError, setContactsSyncError] = useState<string | null>(null);
   const hasTriggeredEntryPromptRef = React.useRef(false);
+  const hasShownWebPromptToastRef = React.useRef(false);
 
   useEffect(() => {
     const trimmed = searchQuery.trim();
@@ -320,7 +326,7 @@ const Friends: React.FC = () => {
   }, [currentUser?.id, friends, requests, blockedUsers, discovery, localCancelledRequests]);
 
   const runContactsSync = async (countryCode: string, forceDeviceRead: boolean) => {
-    if (!currentUser?.id) return;
+    if (!currentUser?.id) return null;
     setIsSyncingContacts(true);
     setContactsSyncError(null);
     try {
@@ -337,8 +343,18 @@ const Friends: React.FC = () => {
       } else if (res.syncedCount > 0) {
         toast.info('Contacts synced! No new registered contacts found yet.');
       }
+      return res;
     } catch (err: any) {
-      setContactsSyncError(err?.message || 'Could not sync contacts right now.');
+      const msg = String(err?.message || 'Could not sync contacts right now.');
+      setContactsSyncError(msg);
+      if (/denied|permission/i.test(msg)) {
+        const updated = saveContactsSyncMeta(currentUser.id, {
+          status: 'denied',
+          countryCode,
+        });
+        setContactSyncMeta(updated);
+      }
+      return null;
     } finally {
       setIsSyncingContacts(false);
     }
@@ -347,14 +363,19 @@ const Friends: React.FC = () => {
   const handleDirectPermissionAndSync = async (fromManualClick: boolean) => {
     if (!currentUser?.id) return;
     const countryCode = contactSyncMeta.countryCode || detectDefaultCountryDialCode();
+    const liveMode = detectContactSyncEnvironment();
+    if (liveMode !== contactBridgeMode) {
+      setContactBridgeMode(liveMode);
+    }
 
-    if (contactBridgeMode === 'android_bridge') {
+    if (liveMode === 'android_bridge') {
       const alreadyGranted = hasAndroidContactPermission();
       if (!alreadyGranted) {
         setIsSyncingContacts(true);
         setContactsSyncError(null);
         const perm = await requestAndroidContactsPermission();
-        if (!perm.granted) {
+        const grantedNow = Boolean(perm.granted || hasAndroidContactPermission());
+        if (!grantedNow) {
           const updated = saveContactsSyncMeta(currentUser.id, {
             status: 'denied',
             countryCode,
@@ -362,11 +383,22 @@ const Friends: React.FC = () => {
           setContactSyncMeta(updated);
           setIsSyncingContacts(false);
           if (fromManualClick) {
-            toast.info(
-              perm.permanentlyDenied
-                ? 'Contacts permission is blocked. Please allow Contacts in Android App Settings.'
-                : 'Contacts permission was denied. Tap Sync Contacts to allow.'
-            );
+            const canOpenSettings =
+              typeof (window as any).AndroidApp?.openAppSettings === 'function';
+            if (perm.permanentlyDenied && canOpenSettings) {
+              toast.info('Contacts permission is blocked in Android Settings.', {
+                action: {
+                  label: 'App Settings',
+                  onClick: () => openAndroidAppSettings(),
+                },
+              });
+            } else {
+              toast.info(
+                perm.permanentlyDenied
+                  ? 'Contacts permission is blocked. Please allow Contacts in Android App Settings.'
+                  : 'Contacts permission was denied. Tap Sync Contacts to allow.'
+              );
+            }
           }
           return;
         }
@@ -378,7 +410,7 @@ const Friends: React.FC = () => {
       });
       setContactSyncMeta(updated);
 
-      // On first grant/sync or manual click, upload all contacts to Supabase and match friends
+      // On first grant/sync or manual click, upload contacts to Supabase and match friends
       const needsFirstUpload = getContactsSyncMeta(currentUser.id).lastSyncedAt === 0;
       if (fromManualClick || needsFirstUpload) {
         await runContactsSync(countryCode, true);
@@ -386,29 +418,102 @@ const Friends: React.FC = () => {
       return;
     }
 
-    if (contactBridgeMode === 'web_picker') {
-      if (!fromManualClick) return;
-      const updated = saveContactsSyncMeta(currentUser.id, {
-        status: 'granted',
-        countryCode,
-      });
-      setContactSyncMeta(updated);
-      await runContactsSync(countryCode, true);
+    if (liveMode === 'web_picker') {
+      if (!fromManualClick) {
+        if (!hasShownWebPromptToastRef.current) {
+          hasShownWebPromptToastRef.current = true;
+          toast.info('Sync contacts to find friends you already know on Next.', {
+            action: {
+              label: 'Allow',
+              onClick: () => {
+                handleDirectPermissionAndSync(true).catch(() => {});
+              },
+            },
+          });
+        }
+        return;
+      }
+
+      const res = await runContactsSync(countryCode, true);
+      if (res && res.syncedCount > 0) {
+        setContactSyncMeta(
+          saveContactsSyncMeta(currentUser.id, {
+            status: 'granted',
+            countryCode,
+          })
+        );
+      } else {
+        setContactSyncMeta(
+          saveContactsSyncMeta(currentUser.id, {
+            status: 'denied',
+            countryCode,
+          })
+        );
+      }
       return;
     }
 
     if (fromManualClick) {
-      toast.info('Contacts permission sync works in the Next Android App or supported mobile browsers.');
+      if (isAndroidWebViewEnv()) {
+        const canOpenSettings =
+          typeof (window as any).AndroidApp?.openAppSettings === 'function';
+        if (canOpenSettings) {
+          toast.info(
+            'Contacts bridge is not available in this Android build. Open App Settings to verify Contacts permission or update the app.',
+            {
+              action: {
+                label: 'App Settings',
+                onClick: () => openAndroidAppSettings(),
+              },
+            }
+          );
+        } else {
+          toast.info(
+            'Contacts bridge is missing in this Android WebView build. Please update the app or enable ContactsBridge.'
+          );
+        }
+      } else {
+        toast.info(
+          'Contacts permission sync works in the Next Android App or supported mobile browsers.'
+        );
+      }
     }
   };
 
-  // Direct system permission prompt on opening Friends (like camera/mic), plus immediate first upload when granted
+  // Dynamically refresh Android bridge availability (handles late-injected WebView bridge & return from App Settings)
+  useEffect(() => {
+    const syncLiveEnv = () => {
+      const detected = detectContactSyncEnvironment();
+      setContactBridgeMode(detected);
+      if (detected === 'android_bridge' && currentUser?.id && hasAndroidContactPermission()) {
+        setContactSyncMeta((prev) => {
+          if (prev.status === 'granted') return prev;
+          return saveContactsSyncMeta(currentUser.id, { status: 'granted' });
+        });
+      }
+    };
+    syncLiveEnv();
+    const t1 = window.setTimeout(syncLiveEnv, 300);
+    const t2 = window.setTimeout(syncLiveEnv, 900);
+    window.addEventListener('focus', syncLiveEnv);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      window.removeEventListener('focus', syncLiveEnv);
+    };
+  }, [currentUser?.id]);
+
+  // Direct permission prompt on opening Friends whenever Contacts permission is not yet granted; stops once granted
   useEffect(() => {
     if (!currentUser?.id) return;
     const meta = getContactsSyncMeta(currentUser.id);
     setContactSyncMeta(meta);
 
-    if (!hasTriggeredEntryPromptRef.current && contactBridgeMode === 'android_bridge') {
+    if (
+      !hasTriggeredEntryPromptRef.current &&
+      (contactBridgeMode === 'android_bridge' ||
+        (contactBridgeMode === 'web_picker' && meta.status !== 'granted'))
+    ) {
       hasTriggeredEntryPromptRef.current = true;
       handleDirectPermissionAndSync(false).catch(() => {});
     }
@@ -806,6 +911,8 @@ const Friends: React.FC = () => {
                 {currentUser?.id && (
                   <SuggestedContactFriendsSection
                     mode={contactBridgeMode}
+                    isAndroidWebView={isAndroidWebViewEnv()}
+                    canOpenAppSettings={typeof (window as any).AndroidApp?.openAppSettings === 'function'}
                     permissionStatus={contactSyncMeta.status}
                     suggestions={displayedContactSuggestions}
                     isLoading={isSyncingContacts}
@@ -813,6 +920,7 @@ const Friends: React.FC = () => {
                     syncedCount={contactSyncMeta.syncedCount}
                     lastSyncedAt={contactSyncMeta.lastSyncedAt}
                     onSyncContacts={() => handleDirectPermissionAndSync(true)}
+                    onOpenAppSettings={() => openAndroidAppSettings()}
                     onSendRequest={sendRequest}
                     onCancelRequest={cancelRequest}
                   />

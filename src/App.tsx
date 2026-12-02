@@ -1437,14 +1437,14 @@ const App: React.FC = () => {
         if (cancelled) return;
         notifSvc.flushPendingFCMToken(currentUser.id).catch(() => {});
 
-        if ((window as any).AndroidApp && typeof (window as any).AndroidApp.requestPushPermission === 'function') {
+        if ((window as any).AndroidApp && (typeof (window as any).AndroidApp.requestPushPermission === 'function' || typeof (window as any).AndroidApp.requestNotificationPermission === 'function')) {
           notifSvc.requestNotificationPermission();
         } else if (typeof window !== 'undefined' && 'Notification' in window) {
           if (Notification.permission === 'default') {
             setTimeout(() => {
-              if (cancelled) return;
+              if (cancelled || Notification.permission !== 'default') return;
               toast('Enable Push Notifications', {
-                description: 'Get real-time alerts for new messages.',
+                description: 'Get real-time alerts for new messages and notifications.',
                 action: {
                   label: 'Allow',
                   onClick: async () => {
@@ -1454,7 +1454,7 @@ const App: React.FC = () => {
                 duration: Infinity,
                 id: 'notif-prompt'
               });
-            }, 2000);
+            }, 1500);
           } else if (Notification.permission === 'granted') {
             notifSvc.requestNotificationPermission();
           }
@@ -1489,6 +1489,49 @@ const App: React.FC = () => {
       if (unsubNotifs) unsubNotifs();
     };
   }, [currentUser?.id]);
+
+  // Re-ask for notification permission on interactive feature routes if user ignored/forgot earlier (stops once granted)
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    const needsNotifRoute = ['/messages', '/friends', '/notifications', '/cinema', '/meet'].some((p) =>
+      location.pathname.startsWith(p)
+    );
+    if (!needsNotifRoute) return;
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      if (cancelled) return;
+      try {
+        const notifSvc = await import('@/services/notificationService');
+        if (cancelled || notifSvc.hasNotificationPermissionGranted()) return;
+
+        const bridge = (window as any).AndroidApp;
+        if (bridge && (typeof bridge.requestPushPermission === 'function' || typeof bridge.requestNotificationPermission === 'function')) {
+          await notifSvc.requestNotificationPermission();
+          return;
+        }
+
+        if ('Notification' in window && Notification.permission === 'default') {
+          toast('Enable Push Notifications', {
+            description: 'Allow notifications so you never miss messages or calls.',
+            action: {
+              label: 'Allow',
+              onClick: async () => {
+                await notifSvc.requestNotificationPermission();
+              }
+            },
+            duration: 12000,
+            id: 'notif-prompt'
+          });
+        }
+      } catch {}
+    }, 600);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [currentUser?.id, location.pathname]);
 
   useEffect(() => {
     let unmounted = false;

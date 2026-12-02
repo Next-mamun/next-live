@@ -32,9 +32,17 @@ export interface ContactsSyncMeta {
 
 interface AndroidContactsBridge {
   hasContactPermission?: () => boolean;
+  hasContactsPermission?: () => boolean;
+  checkContactPermission?: () => boolean;
+  checkContactsPermission?: () => boolean;
   requestContactPermission?: () => void;
+  requestContactsPermission?: () => void;
+  requestReadContactsPermission?: () => void;
   syncContactsAsync?: (userId: string, defaultCountryCode: string) => void;
   getHashedContacts?: (userId?: string, defaultCountryCode?: string) => string;
+  getContacts?: () => string;
+  readContacts?: () => string;
+  fetchContacts?: () => string;
 }
 
 const CONTACT_SEAL_PREFIX = 'next-contact-seal-v1:';
@@ -50,14 +58,42 @@ const getAndroidBridge = (): AndroidContactsBridge | null => {
   return bridge && typeof bridge === 'object' ? bridge : null;
 };
 
+const getHasContactPermFn = (bridge: AndroidContactsBridge | null): (() => boolean) | null => {
+  if (!bridge) return null;
+  if (typeof bridge.hasContactPermission === 'function') return () => Boolean(bridge.hasContactPermission!());
+  if (typeof bridge.hasContactsPermission === 'function') return () => Boolean(bridge.hasContactsPermission!());
+  if (typeof bridge.checkContactPermission === 'function') return () => Boolean(bridge.checkContactPermission!());
+  if (typeof bridge.checkContactsPermission === 'function') return () => Boolean(bridge.checkContactsPermission!());
+  return null;
+};
+
+const getReqContactPermFn = (bridge: AndroidContactsBridge | null): (() => void) | null => {
+  if (!bridge) return null;
+  if (typeof bridge.requestContactPermission === 'function') return () => bridge.requestContactPermission!();
+  if (typeof bridge.requestContactsPermission === 'function') return () => bridge.requestContactsPermission!();
+  if (typeof bridge.requestReadContactsPermission === 'function') return () => bridge.requestReadContactsPermission!();
+  return null;
+};
+
+export const isAndroidWebViewEnv = (): boolean => {
+  if (typeof navigator === 'undefined') return false;
+  return Boolean(getAndroidBridge()) || /; wv\)/i.test(navigator.userAgent || '');
+};
+
 export const detectContactSyncEnvironment = (): ContactsBridgeMode => {
   const bridge = getAndroidBridge();
-  if (
-    bridge &&
-    typeof bridge.requestContactPermission === 'function' &&
-    (typeof bridge.syncContactsAsync === 'function' || typeof bridge.getHashedContacts === 'function')
-  ) {
-    return 'android_bridge';
+  if (bridge) {
+    const hasPermReq = Boolean(getReqContactPermFn(bridge) || getHasContactPermFn(bridge));
+    const hasSyncMethod = Boolean(
+      typeof bridge.syncContactsAsync === 'function' ||
+      typeof bridge.getHashedContacts === 'function' ||
+      typeof bridge.getContacts === 'function' ||
+      typeof bridge.readContacts === 'function' ||
+      typeof bridge.fetchContacts === 'function'
+    );
+    if (hasPermReq || hasSyncMethod) {
+      return 'android_bridge';
+    }
   }
   if (typeof navigator !== 'undefined' && 'contacts' in navigator && 'ContactsManager' in window) {
     return 'web_picker';
@@ -89,8 +125,8 @@ export const normalizeCountryDialCode = (raw?: string | null): string => {
 
 export const hasAndroidContactPermission = (): boolean => {
   try {
-    const bridge = getAndroidBridge();
-    return Boolean(bridge && typeof bridge.hasContactPermission === 'function' && bridge.hasContactPermission());
+    const fn = getHasContactPermFn(getAndroidBridge());
+    return Boolean(fn && fn());
   } catch {
     return false;
   }
@@ -252,13 +288,16 @@ export const requestAndroidContactsPermission = (): Promise<{
 }> => {
   return new Promise((resolve) => {
     const bridge = getAndroidBridge();
-    if (!bridge || typeof bridge.requestContactPermission !== 'function') {
-      resolve({ granted: false });
+    const hasPermFn = getHasContactPermFn(bridge);
+    const reqPermFn = getReqContactPermFn(bridge);
+
+    if (!bridge || !reqPermFn) {
+      resolve({ granted: hasPermFn ? hasPermFn() : false });
       return;
     }
 
     try {
-      if (typeof bridge.hasContactPermission === 'function' && bridge.hasContactPermission()) {
+      if (hasPermFn && hasPermFn()) {
         resolve({ granted: true, permanentlyDenied: false });
         return;
       }
@@ -270,6 +309,7 @@ export const requestAndroidContactsPermission = (): Promise<{
       if (settled) return;
       settled = true;
       window.removeEventListener('next_contacts_permission_result', onResult as EventListener);
+      window.removeEventListener('next_media_permission_result', onMediaEvent as EventListener);
       clearTimeout(timer);
       if (pollId) clearInterval(pollId);
       resolve(res);
@@ -282,28 +322,39 @@ export const requestAndroidContactsPermission = (): Promise<{
       });
     };
 
+    const onMediaEvent = (ev: CustomEvent<{ kind?: string; permission?: string; granted?: boolean; permanentlyDenied?: boolean }>) => {
+      const evKind = String(ev?.detail?.kind || ev?.detail?.permission || '').toLowerCase();
+      if (evKind !== 'contacts' && evKind !== 'read_contacts') return;
+      finish({
+        granted: Boolean(ev?.detail?.granted),
+        permanentlyDenied: Boolean(ev?.detail?.permanentlyDenied),
+      });
+    };
+
     const timer = setTimeout(() => {
       try {
-        const grantedNow = Boolean(bridge.hasContactPermission?.());
-        finish({ granted: grantedNow });
-      } catch {
-        finish({ granted: false });
-      }
-    }, 45_000);
+        if (hasPermFn) {
+          finish({ granted: hasPermFn() });
+          return;
+        }
+      } catch {}
+      finish({ granted: false });
+    }, hasPermFn ? 35_000 : 3_000);
 
-    if (typeof bridge.hasContactPermission === 'function') {
+    if (hasPermFn) {
       pollId = setInterval(() => {
         try {
-          if (bridge.hasContactPermission?.()) {
+          if (hasPermFn()) {
             finish({ granted: true, permanentlyDenied: false });
           }
         } catch {}
-      }, 250);
+      }, 200);
     }
 
     window.addEventListener('next_contacts_permission_result', onResult as EventListener);
+    window.addEventListener('next_media_permission_result', onMediaEvent as EventListener);
     try {
-      bridge.requestContactPermission();
+      reqPermFn();
     } catch {
       finish({ granted: false });
     }
@@ -335,6 +386,51 @@ const sanitizeHashedEntries = (rawList: any[]): HashedContactEntry[] => {
   return clean;
 };
 
+const hashRawContactsList = async (
+  rawList: any[],
+  userId: string,
+  defaultCountryCode: string
+): Promise<HashedContactEntry[]> => {
+  const cc = normalizeCountryDialCode(defaultCountryCode);
+  const seen = new Set<string>();
+  const entries: HashedContactEntry[] = [];
+
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    if (typeof item.phone_hash === 'string' && SHA256_HEX_REGEX.test(item.phone_hash.trim().toLowerCase())) {
+      const hash = item.phone_hash.trim().toLowerCase();
+      if (seen.has(hash)) continue;
+      seen.add(hash);
+      entries.push({
+        phone_hash: hash,
+        ...(typeof item.contact_name_encrypted === 'string' && item.contact_name_encrypted.trim()
+          ? { contact_name_encrypted: item.contact_name_encrypted.trim().slice(0, 512) }
+          : {}),
+      });
+      if (entries.length >= 1500) break;
+      continue;
+    }
+
+    const rawPhone = String(item.phone || item.number || item.phoneNumber || item.tel || '').trim();
+    const rawName = String(item.name || item.displayName || item.display_name || '').trim();
+    const normalized = normalizePhoneNumber(rawPhone, cc);
+    if (!normalized) continue;
+
+    const phoneHash = await sha256Hex(normalized);
+    if (seen.has(phoneHash)) continue;
+    seen.add(phoneHash);
+
+    const encryptedName = rawName ? await encryptContactName(rawName, userId) : '';
+    entries.push({
+      phone_hash: phoneHash,
+      ...(encryptedName ? { contact_name_encrypted: encryptedName } : {}),
+    });
+    if (entries.length >= 1500) break;
+  }
+
+  return entries;
+};
+
 export const readContactsViaAndroidBridge = (
   userId: string,
   defaultCountryCode = '+880'
@@ -355,17 +451,27 @@ export const readContactsViaAndroidBridge = (
         clearTimeout(timer);
       };
 
-      const onSyncResult = (
+      const onSyncResult = async (
         ev: CustomEvent<{ ok?: boolean; contacts?: any[]; error?: string }>
       ) => {
         if (settled) return;
         settled = true;
         cleanup();
         if (!ev?.detail?.ok) {
-          reject(new Error(ev?.detail?.error || 'Could not read contacts from device.'));
+          const rawErr = ev?.detail?.error || '';
+          if (rawErr === 'permission_denied') {
+            reject(new Error('Contacts permission is required. Tap Sync Contacts and allow access.'));
+          } else {
+            reject(new Error(rawErr || 'Could not read contacts from device.'));
+          }
           return;
         }
-        resolve(sanitizeHashedEntries(Array.isArray(ev.detail.contacts) ? ev.detail.contacts : []));
+        const list = Array.isArray(ev.detail.contacts) ? ev.detail.contacts : [];
+        try {
+          resolve(await hashRawContactsList(list, userId, cc));
+        } catch (err) {
+          reject(err);
+        }
       };
 
       const timer = setTimeout(() => {
@@ -397,7 +503,29 @@ export const readContactsViaAndroidBridge = (
       return;
     }
 
-    reject(new Error('Android contacts method not implemented.'));
+    const rawReader =
+      typeof bridge.getContacts === 'function'
+        ? () => bridge.getContacts!()
+        : typeof bridge.readContacts === 'function'
+          ? () => bridge.readContacts!()
+          : typeof bridge.fetchContacts === 'function'
+            ? () => bridge.fetchContacts!()
+            : null;
+
+    if (rawReader) {
+      try {
+        const rawJson = rawReader();
+        const parsed = JSON.parse(rawJson || '[]');
+        hashRawContactsList(Array.isArray(parsed) ? parsed : [], userId, cc)
+          .then(resolve)
+          .catch(reject);
+      } catch (err) {
+        reject(err);
+      }
+      return;
+    }
+
+    reject(new Error('Your Android app needs the ContactsBridge contact-reader method (syncContactsAsync) to sync contacts.'));
   });
 };
 
@@ -531,16 +659,27 @@ export const findMatchingFriendsFromHashes = async (
   // 2. Fallback query directly against profiles.phone_hash (chunked)
   for (let i = 0; i < validHashes.length; i += 100) {
     const chunk = validHashes.slice(i, i + 100);
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from('profiles')
       .select('id,display_name,username,avatar_url,is_verified,is_group,discoverable_by_phone,phone_hash')
       .in('phone_hash', chunk)
       .neq('id', currentUserId)
       .limit(100);
 
+    if (error && (error.message || '').toLowerCase().includes('discoverable_by_phone')) {
+      const retry = await supabase
+        .from('profiles')
+        .select('id,display_name,username,avatar_url,is_verified,is_group,phone_hash')
+        .in('phone_hash', chunk)
+        .neq('id', currentUserId)
+        .limit(100);
+      data = retry.data as any;
+      error = retry.error;
+    }
+
     if (error) {
       const msg = (error.message || '').toLowerCase();
-      if (msg.includes('phone_hash') && msg.includes('does not exist')) {
+      if (msg.includes('does not exist') || msg.includes('phone_hash')) {
         return [];
       }
       throw new Error(error.message || 'Could not match contact suggestions.');

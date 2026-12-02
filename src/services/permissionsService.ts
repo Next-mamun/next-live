@@ -28,8 +28,12 @@ interface AndroidMediaBridge {
   requestAudioPermission?: () => void;
   hasMicrophonePermission?: () => boolean;
   requestMicrophonePermission?: () => void;
+  hasRecordAudioPermission?: () => boolean;
+  requestRecordAudioPermission?: () => void;
   hasCameraPermission?: () => boolean;
   requestCameraPermission?: () => void;
+  hasCamPermission?: () => boolean;
+  requestCamPermission?: () => void;
   hasMediaPermissions?: (audio: boolean, video: boolean) => boolean;
   requestMediaPermissions?: (audio: boolean, video: boolean) => void;
   openAppSettings?: () => void;
@@ -40,6 +44,11 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const getAndroidBridge = (): AndroidMediaBridge | undefined => {
   if (typeof window === 'undefined') return undefined;
   return (window as any).AndroidApp as AndroidMediaBridge | undefined;
+};
+
+const isAndroidWebView = (): boolean => {
+  if (typeof navigator === 'undefined') return false;
+  return Boolean(getAndroidBridge()) || /; wv\)/i.test(navigator.userAgent || '');
 };
 
 export const openAndroidAppSettings = (): boolean => {
@@ -61,9 +70,11 @@ const getNativePermissionState = (kind: MediaPermissionKind): boolean | null => 
       if (typeof bridge.hasMicPermission === 'function') return Boolean(bridge.hasMicPermission());
       if (typeof bridge.hasAudioPermission === 'function') return Boolean(bridge.hasAudioPermission());
       if (typeof bridge.hasMicrophonePermission === 'function') return Boolean(bridge.hasMicrophonePermission());
+      if (typeof bridge.hasRecordAudioPermission === 'function') return Boolean(bridge.hasRecordAudioPermission());
       if (typeof bridge.hasMediaPermissions === 'function') return Boolean(bridge.hasMediaPermissions(true, false));
     } else {
       if (typeof bridge.hasCameraPermission === 'function') return Boolean(bridge.hasCameraPermission());
+      if (typeof bridge.hasCamPermission === 'function') return Boolean(bridge.hasCamPermission());
       if (typeof bridge.hasMediaPermissions === 'function') return Boolean(bridge.hasMediaPermissions(false, true));
     }
   } catch {}
@@ -87,6 +98,10 @@ const triggerNativePermissionPrompt = (kind: MediaPermissionKind): boolean => {
         bridge.requestMicrophonePermission();
         return true;
       }
+      if (typeof bridge.requestRecordAudioPermission === 'function') {
+        bridge.requestRecordAudioPermission();
+        return true;
+      }
       if (typeof bridge.requestMediaPermissions === 'function') {
         bridge.requestMediaPermissions(true, false);
         return true;
@@ -94,6 +109,10 @@ const triggerNativePermissionPrompt = (kind: MediaPermissionKind): boolean => {
     } else {
       if (typeof bridge.requestCameraPermission === 'function') {
         bridge.requestCameraPermission();
+        return true;
+      }
+      if (typeof bridge.requestCamPermission === 'function') {
+        bridge.requestCamPermission();
         return true;
       }
       if (typeof bridge.requestMediaPermissions === 'function') {
@@ -106,13 +125,17 @@ const triggerNativePermissionPrompt = (kind: MediaPermissionKind): boolean => {
 };
 
 /**
- * Ensures Android OS runtime permission is requested cleanly BEFORE WebView calls getUserMedia,
- * preventing the race where WebView rejects while the native Android dialog is still open.
+ * Coordinates Android OS runtime permission BEFORE WebView calls getUserMedia.
+ * Important:
+ *  - If native exposes `has*Permission()` and returns `false`, we prompt every time needed until granted.
+ *  - If native does NOT expose `has*Permission()`, we NEVER falsely fail after a timeout; we allow
+ *    `getUserMedia()` to proceed so `WebChromeClient.onPermissionRequest` still works.
  */
 export const ensureAndroidRuntimeMediaPermission = async (
   kinds: MediaPermissionKind[]
 ): Promise<{ granted: boolean; permanentlyDenied?: boolean }> => {
   const uniqueKinds = Array.from(new Set(kinds));
+
   for (const kind of uniqueKinds) {
     const initialState = getNativePermissionState(kind);
     if (initialState === true) continue;
@@ -120,9 +143,10 @@ export const ensureAndroidRuntimeMediaPermission = async (
     const bridge = getAndroidBridge();
     if (!bridge) continue;
 
-    // Wait if bridge exposes explicit request function for this kind
     const prompted = triggerNativePermissionPrompt(kind);
     if (!prompted) continue;
+
+    const hasExplicitCheck = initialState !== null;
 
     const result = await new Promise<{ granted: boolean; permanentlyDenied?: boolean }>((resolve) => {
       let settled = false;
@@ -139,7 +163,9 @@ export const ensureAndroidRuntimeMediaPermission = async (
         resolve(res);
       };
 
-      const onEvent = (ev: CustomEvent<{ kind?: string; permission?: string; granted?: boolean; permanentlyDenied?: boolean }>) => {
+      const onEvent = (
+        ev: CustomEvent<{ kind?: string; permission?: string; granted?: boolean; permanentlyDenied?: boolean }>
+      ) => {
         const evKind = String(ev?.detail?.kind || ev?.detail?.permission || '').toLowerCase();
         if (evKind && evKind !== kind && evKind !== 'all' && evKind !== 'media') {
           return;
@@ -153,22 +179,34 @@ export const ensureAndroidRuntimeMediaPermission = async (
       window.addEventListener('next_media_permission_result', onEvent as EventListener);
       window.addEventListener('next_permission_result', onEvent as EventListener);
 
-      // Polling fallback in case host Android bridge does not dispatch custom events
-      pollId = setInterval(() => {
-        const now = getNativePermissionState(kind);
-        if (now === true) {
-          finish({ granted: true, permanentlyDenied: false });
-        }
-      }, 250);
+      if (hasExplicitCheck) {
+        pollId = setInterval(() => {
+          const now = getNativePermissionState(kind);
+          if (now === true) {
+            finish({ granted: true, permanentlyDenied: false });
+          }
+        }, 200);
+      }
 
+      // If bridge doesn't expose has*Permission(), don't stall for 25s or reject blindly —
+      // let getUserMedia() run so WebChromeClient.onPermissionRequest handles the grant cleanly.
       timeoutId = setTimeout(() => {
-        const now = getNativePermissionState(kind);
-        finish({ granted: now === true });
-      }, 25000);
+        if (hasExplicitCheck) {
+          const now = getNativePermissionState(kind);
+          finish({ granted: now === true });
+        } else {
+          finish({ granted: true });
+        }
+      }, hasExplicitCheck ? 20000 : 1200);
     });
 
     if (!result.granted) {
       return result;
+    }
+
+    // Give Android audio/camera hardware a brief moment after OS grant before opening stream
+    if (initialState === false) {
+      await sleep(150);
     }
   }
 
@@ -269,25 +307,40 @@ const classifyMediaError = async (
     lowerMsg.includes('permission denied') ||
     lowerMsg.includes('not allowed')
   ) {
-    // Check if permission actually IS granted in browser or Android — if so, treat as transient/hardware lock rather than lying about permission!
     const states = await Promise.all(kinds.map((k) => queryBrowserPermissionState(k)));
     const nativeStates = kinds.map((k) => getNativePermissionState(k));
     const browserSaysGranted = states.some((s) => s === 'granted');
     const nativeSaysGranted = nativeStates.some((s) => s === true);
+    const anyBrowserPrompt = states.some((s) => s === 'prompt');
 
     if (browserSaysGranted || nativeSaysGranted) {
       return new MediaPermissionError(
         'busy',
-        'Permission is enabled, but the device microphone/camera could not initialize cleanly. Tap Retry or reload once.',
+        'Permission is allowed, wait a moment and tap Retry to activate your microphone/camera.',
         rawMsg
       );
     }
 
-    const label = kinds.includes('camera') && kinds.includes('microphone')
-      ? 'Camera or microphone permission is blocked. Please allow access in App Settings or browser site settings.'
-      : kinds.includes('camera')
-        ? 'Camera permission is blocked. Please allow camera access in App Settings or browser site settings.'
-        : 'Microphone permission is blocked. Please allow microphone access in App Settings or browser site settings.';
+    if (anyBrowserPrompt || isAndroidWebView()) {
+      const target =
+        kinds.includes('camera') && kinds.includes('microphone')
+          ? 'camera and microphone'
+          : kinds.includes('camera')
+            ? 'camera'
+            : 'microphone';
+      return new MediaPermissionError(
+        'denied',
+        `Please allow ${target} access when prompted to continue.`,
+        rawMsg
+      );
+    }
+
+    const label =
+      kinds.includes('camera') && kinds.includes('microphone')
+        ? 'Camera or microphone permission is blocked. Please allow access in your browser or app settings and try again.'
+        : kinds.includes('camera')
+          ? 'Camera permission is blocked. Please allow camera access in your browser or app settings and try again.'
+          : 'Microphone permission is blocked. Please allow microphone access in your browser or app settings and try again.';
 
     return new MediaPermissionError('denied', label, rawMsg);
   }
@@ -323,7 +376,7 @@ const acquireStreamWithFallback = async (
     );
   }
 
-  // Coordinate native Android runtime permission first when AndroidApp bridge exposes it
+  // Coordinate native Android runtime permission first when AndroidApp exposes it
   const nativeCheck = await ensureAndroidRuntimeMediaPermission(kinds);
   if (!nativeCheck.granted) {
     throw new MediaPermissionError(
@@ -344,15 +397,12 @@ const acquireStreamWithFallback = async (
       lastError = err;
       const name = String(err?.name || '');
 
-      // OverconstrainedError / TypeError -> try next simpler constraint immediately
       if (name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError' || name === 'TypeError') {
         continue;
       }
 
-      // On Android WebView, granting OS permission inside WebChromeClient.onPermissionRequest can race with the first getUserMedia call,
-      // OR switching/re-opening mic/camera can briefly trigger NotReadableError/AbortError while audio focus releases.
       if (name === 'NotReadableError' || name === 'AbortError' || name === 'TrackStartError') {
-        await sleep(220);
+        await sleep(250);
         try {
           return await rawGetUserMedia(constraints);
         } catch (retryErr: any) {
@@ -361,16 +411,19 @@ const acquireStreamWithFallback = async (
         }
       }
 
-      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-        // Wait briefly and check if permission just settled to 'granted' (common Android WebView timing race)
-        await sleep(240);
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+        // On Android WebView, granting OS permission inside onPermissionRequest can finish just after
+        // the first getUserMedia call rejects, OR an OEM WebView rejects constrained calls.
+        const inWebView = isAndroidWebView();
+        await sleep(inWebView ? 400 : 180);
+
         const states = await Promise.all(kinds.map((k) => queryBrowserPermissionState(k)));
-        const nativeGranted = kinds.every((k) => getNativePermissionState(k) !== false);
+        const nativeNotFalse = kinds.every((k) => getNativePermissionState(k) !== false);
         const hasGrantedState =
           states.some((s) => s === 'granted') ||
           kinds.some((k) => getNativePermissionState(k) === true);
 
-        if (hasGrantedState && nativeGranted) {
+        if ((hasGrantedState && nativeNotFalse) || inWebView) {
           try {
             return await rawGetUserMedia(attempts[attempts.length - 1]);
           } catch (retryErr: any) {
@@ -378,7 +431,10 @@ const acquireStreamWithFallback = async (
           }
         }
 
-        // Stop trying more strict constraints when truly denied
+        // Still allow simpler fallback constraint (e.g. { audio: true } / { video: true }) if not yet tried
+        if (i < attempts.length - 1 && !states.every((s) => s === 'denied')) {
+          continue;
+        }
         break;
       }
     }
@@ -393,14 +449,6 @@ export const requestAudioStream = async (options?: {
   const highQuality = options?.highQuality ?? false;
   const attempts: MediaStreamConstraints[] = highQuality
     ? [
-        {
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-            sampleRate: 48000,
-          },
-        },
         {
           audio: {
             echoCancellation: true,
@@ -451,7 +499,7 @@ export const requestCameraStream = async (options?: {
       const stream = await acquireStreamWithFallback(comboAttempts, ['camera', 'microphone']);
       return { stream, audioIncluded: stream.getAudioTracks().length > 0 };
     } catch (comboErr) {
-      // Fallback to video-only if camera works without mic (e.g. photo capture)
+      // Fallback to video-only if camera works without mic (e.g. photo capture or mic denied)
       const videoAttempts: MediaStreamConstraints[] = [
         { video: { facingMode, width: { ideal: 1280 }, height: { ideal: 720 } } },
         { video: { facingMode } },
@@ -491,18 +539,10 @@ export const requestCallMediaStream = async (
         echoCancellation: true,
         noiseSuppression: true,
         autoGainControl: true,
-        sampleRate: 48000,
       },
       video: { facingMode: 'user' },
     },
-    {
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-      video: { facingMode: 'user' },
-    },
+    { audio: true, video: { facingMode: 'user' } },
     { audio: true, video: true },
   ];
 

@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import {
   createSafeVideoRecorder,
   getMediaPermissionErrorMessage,
+  openAndroidAppSettings,
   requestCameraStream,
 } from '@/services/permissionsService';
 
@@ -212,19 +213,30 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
       {/* Main Viewport */}
       <div className="relative w-full max-w-lg aspect-[3/4] sm:aspect-[4/5] bg-neutral-950 rounded-3xl overflow-hidden shadow-2xl border border-white/10 flex items-center justify-center my-auto">
         {hasPermission === false && (
-          <div className="text-center p-6 space-y-3">
+          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/90 text-center p-6 space-y-3">
             <Camera size={44} className="mx-auto text-red-500 opacity-80" />
             <p className="text-sm font-semibold">ক্যামেরা চালু করা যায়নি</p>
             <p className="text-xs text-white/70 max-w-xs mx-auto">
               {permissionError || 'ব্রাউজার বা অ্যাপের সেটিংস থেকে ক্যামেরা ও মাইক্রোফোন পারমিশন এলাউ করুন।'}
             </p>
-            <button
-              type="button"
-              onClick={startCamera}
-              className="px-4 py-2 bg-[#1877F2] hover:bg-blue-600 text-white rounded-full text-xs font-bold transition-all"
-            >
-              পুনরায় চেষ্টা করুন
-            </button>
+            <div className="flex items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={startCamera}
+                className="px-4 py-2 bg-[#1877F2] hover:bg-blue-600 text-white rounded-full text-xs font-bold transition-all"
+              >
+                পুনরায় চেষ্টা করুন
+              </button>
+              {typeof (window as any)?.AndroidApp?.openAppSettings === 'function' && (
+                <button
+                  type="button"
+                  onClick={() => openAndroidAppSettings()}
+                  className="px-4 py-2 bg-white/15 hover:bg-white/25 text-white rounded-full text-xs font-bold transition-all"
+                >
+                  App Settings
+                </button>
+              )}
+            </div>
           </div>
         )}
 

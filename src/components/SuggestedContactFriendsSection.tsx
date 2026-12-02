@@ -11,6 +11,8 @@ import type {
 
 interface SuggestedContactFriendsSectionProps {
   mode: ContactsBridgeMode;
+  isAndroidWebView?: boolean;
+  canOpenAppSettings?: boolean;
   permissionStatus: ContactsPermissionStatus;
   suggestions: ContactFriendSuggestion[];
   isLoading: boolean;
@@ -18,12 +20,15 @@ interface SuggestedContactFriendsSectionProps {
   syncedCount: number;
   lastSyncedAt: number;
   onSyncContacts: () => void;
+  onOpenAppSettings?: () => void;
   onSendRequest: (targetId: string) => void;
   onCancelRequest: (friendshipId: string, targetId: string) => void;
 }
 
 export const SuggestedContactFriendsSection: React.FC<SuggestedContactFriendsSectionProps> = ({
   mode,
+  isAndroidWebView = false,
+  canOpenAppSettings = false,
   permissionStatus,
   suggestions,
   isLoading,
@@ -31,6 +36,7 @@ export const SuggestedContactFriendsSection: React.FC<SuggestedContactFriendsSec
   syncedCount,
   lastSyncedAt,
   onSyncContacts,
+  onOpenAppSettings,
   onSendRequest,
   onCancelRequest,
 }) => {
@@ -78,13 +84,24 @@ export const SuggestedContactFriendsSection: React.FC<SuggestedContactFriendsSec
             <ShieldAlert size={18} className="shrink-0" />
             <span className="break-words">{errorMessage}</span>
           </div>
-          <button
-            type="button"
-            onClick={onSyncContacts}
-            className="shrink-0 px-3 py-1.5 rounded-lg bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-200 font-bold text-xs whitespace-nowrap"
-          >
-            Retry
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {canOpenAppSettings && onOpenAppSettings && (
+              <button
+                type="button"
+                onClick={onOpenAppSettings}
+                className="px-3 py-1.5 rounded-lg bg-white dark:bg-gray-900 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-200 font-bold text-xs whitespace-nowrap"
+              >
+                App Settings
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onSyncContacts}
+              className="px-3 py-1.5 rounded-lg bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-200 font-bold text-xs whitespace-nowrap"
+            >
+              Retry
+            </button>
+          </div>
         </div>
       )}
 
@@ -154,24 +171,57 @@ export const SuggestedContactFriendsSection: React.FC<SuggestedContactFriendsSec
           ))}
         </div>
       ) : permissionStatus === 'denied' ? (
-        <div className="p-4 rounded-xl bg-gray-50 dark:bg-gray-900/60 border border-gray-200/70 dark:border-gray-800 flex items-center gap-3 text-xs sm:text-sm text-gray-600 dark:text-gray-300">
-          <Users size={18} className="text-gray-500 shrink-0" />
-          <span>
-            Contacts permission is not granted yet. Tap <strong>Sync Contacts</strong> above anytime to grant permission and find friends.
-          </span>
+        <div className="p-4 rounded-xl bg-gray-50 dark:bg-gray-900/60 border border-gray-200/70 dark:border-gray-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm text-gray-600 dark:text-gray-300">
+          <div className="flex items-center gap-3 min-w-0">
+            <Users size={18} className="text-gray-500 shrink-0" />
+            <span>
+              Contacts permission is not granted yet. Tap <strong>Sync Contacts</strong> to allow permission and find friends.
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {canOpenAppSettings && onOpenAppSettings && (
+              <button
+                type="button"
+                onClick={onOpenAppSettings}
+                className="px-3 py-1.5 rounded-lg border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-200 font-bold text-xs whitespace-nowrap"
+              >
+                App Settings
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onSyncContacts}
+              className="px-3 py-1.5 rounded-lg bg-[#1877F2] text-white font-bold text-xs whitespace-nowrap"
+            >
+              Allow Contacts
+            </button>
+          </div>
         </div>
       ) : isGranted && lastSyncedAt > 0 ? (
         <div className="p-4 rounded-xl bg-gray-50 dark:bg-gray-900/60 border border-gray-200/70 dark:border-gray-800 text-center text-xs sm:text-sm text-gray-500 dark:text-gray-400">
           No new matching contacts found on Next yet. Tap <strong>Sync Contacts</strong> anytime to check again.
         </div>
       ) : (
-        <div className="p-4 rounded-xl bg-gray-50 dark:bg-gray-900/60 border border-gray-200/70 dark:border-gray-800 flex items-center gap-3 text-xs sm:text-sm text-gray-600 dark:text-gray-300">
-          <Users size={18} className="text-[#1877F2] shrink-0" />
-          <span>
-            {mode === 'unsupported'
-              ? 'Contacts permission sync runs automatically in the Next Android App (or supported mobile browsers).'
-              : 'Tap Sync Contacts to upload your contacts and discover people you already know.'}
-          </span>
+        <div className="p-4 rounded-xl bg-gray-50 dark:bg-gray-900/60 border border-gray-200/70 dark:border-gray-800 flex items-center justify-between gap-3 text-xs sm:text-sm text-gray-600 dark:text-gray-300">
+          <div className="flex items-center gap-3 min-w-0">
+            <Users size={18} className="text-[#1877F2] shrink-0" />
+            <span>
+              {mode === 'unsupported'
+                ? isAndroidWebView
+                  ? 'Android Contacts bridge is not connected in this app build. Update your Android WebView APK bridge or check App Settings.'
+                  : 'Contacts permission sync runs automatically in the Next Android App (or supported mobile browsers).'
+                : 'Tap Sync Contacts to upload your contacts and discover people you already know.'}
+            </span>
+          </div>
+          {mode === 'unsupported' && canOpenAppSettings && onOpenAppSettings && (
+            <button
+              type="button"
+              onClick={onOpenAppSettings}
+              className="shrink-0 px-3 py-1.5 rounded-lg border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-200 font-bold text-xs whitespace-nowrap"
+            >
+              App Settings
+            </button>
+          )}
         </div>
       )}
     </section>

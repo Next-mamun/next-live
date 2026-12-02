@@ -1,7 +1,8 @@
 import { localDB } from '@/lib/dexie';
 import React, { useState, useMemo, useEffect, Suspense, lazy } from 'react';
 import { Link } from 'react-router-dom';
-import { requestNotificationPermission, showNotification } from '@/services/notificationService';
+import { hasNotificationPermissionGranted, requestNotificationPermission, showNotification } from '@/services/notificationService';
+import { openAndroidAppSettings } from '@/services/permissionsService';
 import { toast } from 'sonner';
 import {
   User, Lock, Bell, Shield, Search, ChevronRight,
@@ -982,15 +983,41 @@ const Settings: React.FC = () => {
 
   const [notificationPermission, setNotificationPermission] = useState(() => {
     try {
+      if (hasNotificationPermissionGranted()) return 'granted';
       const bridge = typeof window !== 'undefined' ? (window as any).AndroidApp : undefined;
-      if (bridge && typeof bridge.hasPushPermission === 'function') {
-        return bridge.hasPushPermission() ? 'granted' : 'default';
+      if (bridge && (typeof bridge.hasPushPermission === 'function' || typeof bridge.hasNotificationPermission === 'function')) {
+        return 'default';
       }
       return typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'default';
     } catch {
-      return 'denied';
+      return 'default';
     }
   });
+
+  useEffect(() => {
+    const syncNotifState = () => {
+      try {
+        if (hasNotificationPermissionGranted()) {
+          setNotificationPermission('granted');
+          return;
+        }
+        const bridge = typeof window !== 'undefined' ? (window as any).AndroidApp : undefined;
+        if (bridge && (typeof bridge.hasPushPermission === 'function' || typeof bridge.hasNotificationPermission === 'function')) {
+          setNotificationPermission('default');
+          return;
+        }
+        if (typeof window !== 'undefined' && 'Notification' in window) {
+          setNotificationPermission(Notification.permission);
+        }
+      } catch {}
+    };
+    window.addEventListener('focus', syncNotifState);
+    window.addEventListener('next_media_permission_result', syncNotifState as EventListener);
+    return () => {
+      window.removeEventListener('focus', syncNotifState);
+      window.removeEventListener('next_media_permission_result', syncNotifState as EventListener);
+    };
+  }, []);
 
   const openCategory = (tabId: string) => {
     setActiveTab(tabId);
@@ -1764,23 +1791,34 @@ const Settings: React.FC = () => {
                     </p>
 
                     {notificationPermission !== 'granted' ? (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const granted = await requestNotificationPermission();
-                          if (granted) {
-                            toast.success('Notifications Enabled!');
-                            setNotificationPermission('granted');
-                          } else {
-                            toast.error(
-                              'Notification permission is blocked. Please allow notifications in your App or browser settings.'
-                            );
-                          }
-                        }}
-                        className="min-h-[44px] px-6 py-2.5 bg-[#1877F2] hover:bg-blue-600 text-white font-bold rounded-xl transition-all shadow-sm text-sm"
-                      >
-                        Grant Permission
-                      </button>
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const granted = await requestNotificationPermission();
+                            if (granted) {
+                              toast.success('Notifications Enabled!');
+                              setNotificationPermission('granted');
+                            } else {
+                              toast.error(
+                                'Notification permission was not granted. Tap Allow or open App/Browser Settings.'
+                              );
+                            }
+                          }}
+                          className="min-h-[44px] px-6 py-2.5 bg-[#1877F2] hover:bg-blue-600 text-white font-bold rounded-xl transition-all shadow-sm text-sm"
+                        >
+                          Grant Permission
+                        </button>
+                        {typeof (window as any)?.AndroidApp?.openAppSettings === 'function' && (
+                          <button
+                            type="button"
+                            onClick={() => openAndroidAppSettings()}
+                            className="min-h-[44px] px-5 py-2.5 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-800 dark:text-white font-bold rounded-xl transition-all text-sm"
+                          >
+                            App Settings
+                          </button>
+                        )}
+                      </div>
                     ) : (
                       <button
                         type="button"

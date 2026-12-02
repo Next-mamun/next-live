@@ -36,8 +36,9 @@ export function getExpectedFirebaseProjectId(): string {
 }
 
 export function ensureFirebaseAdmin(): admin.app.App | null {
-  if (admin.apps.length > 0) {
-    return admin.app();
+  const existingDefault = admin.apps.find((a) => a?.name === '[DEFAULT]');
+  if (existingDefault) {
+    return existingDefault;
   }
 
   const projectId = getExpectedFirebaseProjectId();
@@ -280,7 +281,7 @@ export function applySecurityHeaders(res: any): void {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader(
     'Permissions-Policy',
-    'camera=(self "https://nexto-done.vercel.app" "https://next-ielts.vercel.app"), microphone=(self "https://nexto-done.vercel.app" "https://next-ielts.vercel.app"), geolocation=()'
+    'camera=*, microphone=*, geolocation=()'
   );
   res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
 }

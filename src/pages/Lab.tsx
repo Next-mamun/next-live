@@ -8,6 +8,7 @@ import { toast } from 'sonner';
 import {
   createSafeVideoRecorder,
   getMediaPermissionErrorMessage,
+  openAndroidAppSettings,
   requestCameraStream,
 } from '@/services/permissionsService';
 
@@ -654,19 +655,30 @@ const Lab: React.FC = () => {
                     className={`w-full h-full object-cover transition-all duration-300 ${facingMode === 'user' ? 'scale-x-[-1]' : ''}`}
                   />
                   {hasCameraPermission === false && (
-                    <div className="absolute inset-0 flex flex-col items-center justify-center text-white bg-black/85 p-6 text-center">
-                      <Camera size={48} className="text-gray-500 mb-3" />
+                    <div className="absolute inset-0 z-40 flex flex-col items-center justify-center text-white bg-black/90 p-6 text-center">
+                      <Camera size={48} className="text-gray-400 mb-3" />
                       <h3 className="text-lg font-bold mb-1">Camera Access Required</h3>
-                      <p className="text-xs text-gray-400 max-w-xs mb-4">
+                      <p className="text-xs text-gray-300 max-w-xs mb-4">
                         {cameraError || 'Please allow camera permissions in your app or browser settings to use Camera Studio.'}
                       </p>
-                      <button
-                        type="button"
-                        onClick={startCamera}
-                        className="px-5 py-2.5 bg-[#1877F2] text-white rounded-full text-xs font-bold hover:bg-blue-600 transition-all"
-                      >
-                        Try Again
-                      </button>
+                      <div className="flex items-center justify-center gap-2">
+                        <button
+                          type="button"
+                          onClick={startCamera}
+                          className="px-5 py-2.5 bg-[#1877F2] text-white rounded-full text-xs font-bold hover:bg-blue-600 transition-all"
+                        >
+                          Try Again
+                        </button>
+                        {typeof (window as any)?.AndroidApp?.openAppSettings === 'function' && (
+                          <button
+                            type="button"
+                            onClick={() => openAndroidAppSettings()}
+                            className="px-5 py-2.5 bg-white/15 hover:bg-white/25 text-white rounded-full text-xs font-bold transition-all"
+                          >
+                            App Settings
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )}
                 </>

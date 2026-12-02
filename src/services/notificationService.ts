@@ -126,52 +126,96 @@ if (typeof window !== 'undefined') {
   }
 }
 
+export const hasNotificationPermissionGranted = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  const bridge = (window as any).AndroidApp;
+  try {
+    if (bridge) {
+      if (typeof bridge.hasPushPermission === 'function') return Boolean(bridge.hasPushPermission());
+      if (typeof bridge.hasNotificationPermission === 'function') return Boolean(bridge.hasNotificationPermission());
+    }
+  } catch {}
+  if ('Notification' in window) {
+    return Notification.permission === 'granted';
+  }
+  return false;
+};
+
 export const requestNotificationPermission = async () => {
   // Check if running inside our Android WebView with a JavascriptInterface named "AndroidApp"
-  if (typeof window !== 'undefined' && (window as any).AndroidApp && typeof (window as any).AndroidApp.requestPushPermission === 'function') {
+  if (typeof window !== 'undefined' && (window as any).AndroidApp) {
     const bridge = (window as any).AndroidApp;
-    try {
-      if (typeof bridge.hasPushPermission === 'function' && bridge.hasPushPermission()) {
-        await flushPendingFCMToken();
-        return true;
-      }
+    const reqPushFn =
+      typeof bridge.requestPushPermission === 'function'
+        ? () => bridge.requestPushPermission()
+        : typeof bridge.requestNotificationPermission === 'function'
+          ? () => bridge.requestNotificationPermission()
+          : null;
+    const hasPushFn =
+      typeof bridge.hasPushPermission === 'function'
+        ? () => Boolean(bridge.hasPushPermission())
+        : typeof bridge.hasNotificationPermission === 'function'
+          ? () => Boolean(bridge.hasNotificationPermission())
+          : null;
 
-      const nativeResult = await new Promise<boolean>((resolve) => {
-        let settled = false;
-        let timerId: ReturnType<typeof setTimeout> | null = null;
-        const finish = (granted: boolean) => {
-          if (settled) return;
-          settled = true;
-          window.removeEventListener('next_media_permission_result', onEvent as EventListener);
-          if (timerId) clearTimeout(timerId);
-          resolve(granted);
-        };
-        const onEvent = (ev: CustomEvent<{ kind?: string; granted?: boolean }>) => {
-          if (ev?.detail?.kind && ev.detail.kind !== 'notifications') return;
-          finish(Boolean(ev?.detail?.granted));
-        };
-        window.addEventListener('next_media_permission_result', onEvent as EventListener);
-        try {
-          bridge.requestPushPermission();
-        } catch {
-          finish(false);
-          return;
+    if (reqPushFn) {
+      try {
+        if (hasPushFn && hasPushFn()) {
+          await flushPendingFCMToken();
+          return true;
         }
-        timerId = setTimeout(() => {
-          try {
-            if (typeof bridge.hasPushPermission === 'function') {
-              finish(Boolean(bridge.hasPushPermission()));
-              return;
-            }
-          } catch {}
-          finish(true);
-        }, typeof bridge.hasPushPermission === 'function' ? 12000 : 1200);
-      });
 
-      await flushPendingFCMToken();
-      return nativeResult;
-    } catch (_) {
-      return false;
+        const nativeResult = await new Promise<boolean>((resolve) => {
+          let settled = false;
+          let pollId: ReturnType<typeof setInterval> | null = null;
+          let timerId: ReturnType<typeof setTimeout> | null = null;
+          const finish = (granted: boolean) => {
+            if (settled) return;
+            settled = true;
+            window.removeEventListener('next_media_permission_result', onEvent as EventListener);
+            window.removeEventListener('next_permission_result', onEvent as EventListener);
+            if (pollId) clearInterval(pollId);
+            if (timerId) clearTimeout(timerId);
+            resolve(granted);
+          };
+          const onEvent = (ev: CustomEvent<{ kind?: string; permission?: string; granted?: boolean }>) => {
+            const evKind = String(ev?.detail?.kind || ev?.detail?.permission || '').toLowerCase();
+            if (evKind && evKind !== 'notifications' && evKind !== 'push') return;
+            finish(Boolean(ev?.detail?.granted));
+          };
+          window.addEventListener('next_media_permission_result', onEvent as EventListener);
+          window.addEventListener('next_permission_result', onEvent as EventListener);
+          try {
+            reqPushFn();
+          } catch {
+            finish(false);
+            return;
+          }
+          if (hasPushFn) {
+            pollId = setInterval(() => {
+              try {
+                if (hasPushFn()) {
+                  finish(true);
+                }
+              } catch {}
+            }, 250);
+          }
+          timerId = setTimeout(() => {
+            try {
+              if (hasPushFn) {
+                finish(hasPushFn());
+                return;
+              }
+            } catch {}
+            finish(true);
+          }, hasPushFn ? 15000 : 1200);
+        });
+
+        await flushPendingFCMToken();
+        return nativeResult;
+      } catch (_) {
+        return false;
+      }
     }
   }
 
@@ -239,12 +283,25 @@ const sanitizePushData = (data?: any): Record<string, string> => {
 export const sendPushNotification = async (token: string, title: string, body: string, data?: any, receiverId?: string) => {
   try {
     const { getAuthHeaders } = await import('@/lib/clientAuth');
-    const headers = await getAuthHeaders({ 'Content-Type': 'application/json' }, 3000);
-    const response = await fetch('/api/send-notification', {
+    const payloadBody = JSON.stringify({ token, title, body, data: sanitizePushData(data), userId: receiverId });
+    let headers = await getAuthHeaders({ 'Content-Type': 'application/json' }, 3000, false);
+    let response = await fetch('/api/send-notification', {
       method: 'POST',
       headers,
-      body: JSON.stringify({ token, title, body, data: sanitizePushData(data), userId: receiverId }),
+      body: payloadBody,
     });
+
+    if (response.status === 401) {
+      headers = await getAuthHeaders({ 'Content-Type': 'application/json' }, 3000, true);
+      if (headers['Authorization']) {
+        response = await fetch('/api/send-notification', {
+          method: 'POST',
+          headers,
+          body: payloadBody,
+        });
+      }
+    }
+
     const result = await response.json();
     
     if (result?.notRegistered && receiverId) {
