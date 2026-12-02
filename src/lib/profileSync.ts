@@ -54,6 +54,10 @@ export const buildSupabaseProfilePayload = (profile: any, includeExtended = true
     if (typeof profile?.is_group === 'boolean') payload.is_group = profile.is_group;
     if (Array.isArray(profile?.members)) payload.members = profile.members;
     if (profile?.admin_id !== undefined) payload.admin_id = profile.admin_id;
+    if (profile?.phone_hash !== undefined) payload.phone_hash = profile.phone_hash;
+    if (typeof profile?.discoverable_by_phone === 'boolean') {
+      payload.discoverable_by_phone = profile.discoverable_by_phone;
+    }
     payload.updated_at = new Date().toISOString();
   }
 

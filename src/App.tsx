@@ -154,6 +154,7 @@ const Reels = safeLazy(() => import('@/pages/Reels'));
 const Meet = safeLazy(() => import('@/pages/Meet'));
 const ChildSafety = safeLazy(() => import('@/pages/ChildSafety'));
 const Features = safeLazy(() => import('@/pages/Features'));
+const PrivacyPolicy = safeLazy(() => import('@/pages/PrivacyPolicy'));
 
 const InitialPageSkeleton: React.FC = () => (
   <div className="max-w-2xl mx-auto px-3 sm:px-4 pt-3 pb-10 space-y-4">
@@ -212,6 +213,7 @@ export const preloadAppRoute = (route: string) => {
       import('@/pages/Features');
       break;
     case 'child-safety': import('@/pages/ChildSafety'); break;
+    case 'privacy-policy': import('@/pages/PrivacyPolicy'); break;
   }
 };
 if (typeof window !== 'undefined') {
@@ -899,6 +901,7 @@ const AppLayout: React.FC = () => {
               <Route path="/nexto" element={<Features />} />
               <Route path="/about" element={<Features />} />
               <Route path="/child-safety" element={<ChildSafety />} />
+              <Route path="/privacy-policy" element={<PrivacyPolicy />} />
               <Route
                 path="/profile"
                 element={

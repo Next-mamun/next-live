@@ -31,6 +31,8 @@ service cloud.firestore {
         (!('avatar_url' in data) || data.avatar_url == null || (data.avatar_url is string && data.avatar_url.size() <= 2048)) &&
         (!('cover_url' in data) || data.cover_url == null || (data.cover_url is string && data.cover_url.size() <= 2048)) &&
         (!('fcm_token' in data) || data.fcm_token == null || (data.fcm_token is string && data.fcm_token.size() <= 2048)) &&
+        (!('phone_hash' in data) || data.phone_hash == null || (data.phone_hash is string && data.phone_hash.size() == 64)) &&
+        (!('discoverable_by_phone' in data) || data.discoverable_by_phone is bool) &&
         (!('members' in data) || (data.members is list && data.members.size() <= 200));
     }
 

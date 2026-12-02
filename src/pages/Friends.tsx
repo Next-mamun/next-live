@@ -22,6 +22,21 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { redis } from '@/lib/redis';
 import { triggerNotification } from '@/services/notificationService';
 import { localDB, LocalFriend } from '@/lib/dexie';
+import { SuggestedContactFriendsSection } from '@/components/SuggestedContactFriendsSection';
+import {
+  ContactFriendSuggestion,
+  ContactsSyncMeta,
+  detectContactSyncEnvironment,
+  detectDefaultCountryDialCode,
+  getCachedContactHashes,
+  getContactsSyncMeta,
+  hasAndroidContactPermission,
+  requestAndroidContactsPermission,
+  saveContactsSyncMeta,
+  syncAndMatchContacts,
+  findMatchingFriendsFromHashes,
+} from '@/services/contactsSyncService';
+import { toast } from 'sonner';
 
 const Friends: React.FC = () => {
   const { currentUser } = useAuth();
@@ -36,6 +51,15 @@ const Friends: React.FC = () => {
   const [localCancelledRequests, setLocalCancelledRequests] = useState<Record<string, boolean>>({});
   const [localAcceptedRequests, setLocalAcceptedRequests] = useState<Record<string, boolean>>({});
   const [localDeletedRequests, setLocalDeletedRequests] = useState<Record<string, boolean>>({});
+
+  const contactBridgeMode = useMemo(() => detectContactSyncEnvironment(), []);
+  const [contactSyncMeta, setContactSyncMeta] = useState<ContactsSyncMeta>(() =>
+    getContactsSyncMeta(currentUser?.id)
+  );
+  const [contactSuggestions, setContactSuggestions] = useState<ContactFriendSuggestion[]>([]);
+  const [isSyncingContacts, setIsSyncingContacts] = useState(false);
+  const [contactsSyncError, setContactsSyncError] = useState<string | null>(null);
+  const hasTriggeredEntryPromptRef = React.useRef(false);
 
   useEffect(() => {
     const trimmed = searchQuery.trim();
@@ -281,6 +305,139 @@ const Friends: React.FC = () => {
   const baseData = friendsData || dexieSeedData || { requests: [], friends: [], discovery: [], blockedUsers: [] };
   const { requests = [], friends = [], discovery = [], blockedUsers = [] } = baseData;
 
+  const excludedRelationIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (currentUser?.id) ids.add(currentUser.id);
+    friends.forEach((f: any) => f?.id && ids.add(f.id));
+    requests.forEach((r: any) => r?.id && ids.add(r.id));
+    blockedUsers.forEach((b: any) => b?.id && ids.add(b.id));
+    discovery.forEach((d: any) => {
+      if (d?.id && d?.is_pending && !localCancelledRequests[d.id]) {
+        ids.add(d.id);
+      }
+    });
+    return Array.from(ids);
+  }, [currentUser?.id, friends, requests, blockedUsers, discovery, localCancelledRequests]);
+
+  const runContactsSync = async (countryCode: string, forceDeviceRead: boolean) => {
+    if (!currentUser?.id) return;
+    setIsSyncingContacts(true);
+    setContactsSyncError(null);
+    try {
+      const res = await syncAndMatchContacts({
+        userId: currentUser.id,
+        defaultCountryCode: countryCode,
+        excludeUserIds: excludedRelationIds,
+        forceDeviceRead,
+      });
+      setContactSuggestions(res.suggestions);
+      setContactSyncMeta(getContactsSyncMeta(currentUser.id));
+      if (res.suggestions.length > 0) {
+        toast.success(`Found ${res.suggestions.length} people you may know from contacts!`);
+      } else if (res.syncedCount > 0) {
+        toast.info('Contacts synced! No new registered contacts found yet.');
+      }
+    } catch (err: any) {
+      setContactsSyncError(err?.message || 'Could not sync contacts right now.');
+    } finally {
+      setIsSyncingContacts(false);
+    }
+  };
+
+  const handleDirectPermissionAndSync = async (fromManualClick: boolean) => {
+    if (!currentUser?.id) return;
+    const countryCode = contactSyncMeta.countryCode || detectDefaultCountryDialCode();
+
+    if (contactBridgeMode === 'android_bridge') {
+      const alreadyGranted = hasAndroidContactPermission();
+      if (!alreadyGranted) {
+        setIsSyncingContacts(true);
+        setContactsSyncError(null);
+        const perm = await requestAndroidContactsPermission();
+        if (!perm.granted) {
+          const updated = saveContactsSyncMeta(currentUser.id, {
+            status: 'denied',
+            countryCode,
+          });
+          setContactSyncMeta(updated);
+          setIsSyncingContacts(false);
+          if (fromManualClick) {
+            toast.info(
+              perm.permanentlyDenied
+                ? 'Contacts permission is blocked. Please allow Contacts in Android App Settings.'
+                : 'Contacts permission was denied. Tap Sync Contacts to allow.'
+            );
+          }
+          return;
+        }
+      }
+
+      const updated = saveContactsSyncMeta(currentUser.id, {
+        status: 'granted',
+        countryCode,
+      });
+      setContactSyncMeta(updated);
+
+      // On first grant/sync or manual click, upload all contacts to Supabase and match friends
+      const needsFirstUpload = getContactsSyncMeta(currentUser.id).lastSyncedAt === 0;
+      if (fromManualClick || needsFirstUpload) {
+        await runContactsSync(countryCode, true);
+      }
+      return;
+    }
+
+    if (contactBridgeMode === 'web_picker') {
+      if (!fromManualClick) return;
+      const updated = saveContactsSyncMeta(currentUser.id, {
+        status: 'granted',
+        countryCode,
+      });
+      setContactSyncMeta(updated);
+      await runContactsSync(countryCode, true);
+      return;
+    }
+
+    if (fromManualClick) {
+      toast.info('Contacts permission sync works in the Next Android App or supported mobile browsers.');
+    }
+  };
+
+  // Direct system permission prompt on opening Friends (like camera/mic), plus immediate first upload when granted
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    const meta = getContactsSyncMeta(currentUser.id);
+    setContactSyncMeta(meta);
+
+    if (!hasTriggeredEntryPromptRef.current && contactBridgeMode === 'android_bridge') {
+      hasTriggeredEntryPromptRef.current = true;
+      handleDirectPermissionAndSync(false).catch(() => {});
+    }
+  }, [currentUser?.id, contactBridgeMode]);
+
+  useEffect(() => {
+    if (!currentUser?.id || contactSyncMeta.status !== 'granted') return;
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const cachedHashes = await getCachedContactHashes(currentUser.id);
+        if (cancelled || cachedHashes.length === 0) return;
+        const matched = await findMatchingFriendsFromHashes(
+          currentUser.id,
+          cachedHashes,
+          excludedRelationIds
+        );
+        if (!cancelled) {
+          setContactSuggestions(matched);
+        }
+      } catch {}
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.id, contactSyncMeta.status, excludedRelationIds.join(',')]);
+
   const filterBySearch = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return (list: any[]) => {
@@ -343,6 +500,15 @@ const Friends: React.FC = () => {
       })
       .filter((p: any) => !localDeletedRequests[p.friendship_id || p.id]);
   }, [friends, requests, blockedUsers, discovery, remoteSearchResults, filterBySearch, localPendingRequests, localCancelledRequests, localDeletedRequests]);
+
+  const displayedContactSuggestions = useMemo(() => {
+    return filterBySearch(contactSuggestions).map((p: any) => {
+      let isPending = Boolean(p.is_pending);
+      if (localPendingRequests[p.id]) isPending = true;
+      if (localCancelledRequests[p.id]) isPending = false;
+      return { ...p, is_pending: isPending };
+    });
+  }, [contactSuggestions, filterBySearch, localPendingRequests, localCancelledRequests]);
 
   const handleStatus = async (id: string, status: 'accepted' | 'delete' | 'blocked') => {
     if (status === 'delete') {
@@ -636,6 +802,22 @@ const Friends: React.FC = () => {
             )}
 
             {activeTab === 'discover' && (
+              <>
+                {currentUser?.id && (
+                  <SuggestedContactFriendsSection
+                    mode={contactBridgeMode}
+                    permissionStatus={contactSyncMeta.status}
+                    suggestions={displayedContactSuggestions}
+                    isLoading={isSyncingContacts}
+                    errorMessage={contactsSyncError}
+                    syncedCount={contactSyncMeta.syncedCount}
+                    lastSyncedAt={contactSyncMeta.lastSyncedAt}
+                    onSyncContacts={() => handleDirectPermissionAndSync(true)}
+                    onSendRequest={sendRequest}
+                    onCancelRequest={cancelRequest}
+                  />
+                )}
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 animate-in fade-in duration-300">
                     {displayedDiscovery.length === 0 ? (
                         <div className="col-span-full text-center py-20 text-gray-400 font-medium">
@@ -666,6 +848,7 @@ const Friends: React.FC = () => {
                     </div>
                     ))}
                 </div>
+              </>
             )}
 
             {activeTab === 'friends' && (

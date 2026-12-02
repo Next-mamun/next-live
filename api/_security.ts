@@ -142,6 +142,7 @@ const ALLOWED_ROUTE_PREFIXES = [
   '/features',
   '/about',
   '/child-safety',
+  '/privacy-policy',
   '/settings',
 ];
 

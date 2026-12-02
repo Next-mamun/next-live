@@ -2233,18 +2233,32 @@ const Settings: React.FC = () => {
 
                     <Section title="Legal">
                       <div className="p-4 border-b border-gray-100 dark:border-gray-800">
-                        <h3 className="font-bold text-gray-900 dark:text-white text-base sm:text-lg">
-                          Privacy Policy
-                        </h3>
-                        <div className="mt-2 text-xs sm:text-sm text-gray-600 dark:text-gray-400 max-h-40 overflow-y-auto pr-1 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="font-bold text-gray-900 dark:text-white text-base sm:text-lg">
+                            Privacy Policy
+                          </h3>
+                          <Link
+                            to="/privacy-policy"
+                            className="inline-flex items-center gap-1 text-xs font-bold text-[#1877F2] hover:underline"
+                          >
+                            <span>Full Policy (EN / বাংলা)</span>
+                            <ExternalLink size={13} />
+                          </Link>
+                        </div>
+                        <div className="mt-2 text-xs sm:text-sm text-gray-600 dark:text-gray-400 max-h-48 overflow-y-auto pr-1 space-y-1.5">
                           <p>Your privacy is critically important to us.</p>
                           <p>
                             We collect the minimum possible data necessary to run our platform. We
                             securely store your email, username, and profile data in our databases.
                           </p>
                           <p>
-                            We do not share your personal information with third parties without your
-                            explicit consent.
+                            <strong>Contacts &amp; Friend Suggestions (READ_CONTACTS):</strong> When you
+                            open Friends or tap Sync Contacts, Next requests access to your device
+                            contacts (READ_CONTACTS) to help find people you know on Next. Optional
+                            phone numbers provided during sign-up and synced contacts are normalized,
+                            hashed with SHA-256, and contact labels are encrypted with AES-256-GCM
+                            prior to upload to Supabase. We never sell or share contact data with
+                            third parties.
                           </p>
                         </div>
                       </div>

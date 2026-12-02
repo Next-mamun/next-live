@@ -1,7 +1,7 @@
 
 import React, { useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
-import { User, Lock, Shield, UserCircle, Key } from 'lucide-react';
+import { User, Lock, UserCircle, Phone } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { generateBio } from '../services/geminiService';
 import { auth, db } from '../lib/firebase';
@@ -10,12 +10,31 @@ import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { syncProfileToSupabase, isUsernameTaken, ensureUniqueUsername, cacheUserInDexie } from '../lib/profileSync';
 import { normalizeAppRoute } from '@/lib/utils';
 
+const detectDefaultCountryCode = (): string => {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    const lang = (navigator.language || '').toLowerCase();
+    if (tz.includes('Dhaka') || lang.startsWith('bn')) return '+880';
+    if (tz.includes('Kolkata') || tz.includes('Calcutta') || lang.includes('en-in') || lang.startsWith('hi')) return '+91';
+    if (tz.includes('Karachi') || lang.startsWith('ur')) return '+92';
+    if (tz.includes('Riyadh')) return '+966';
+    if (tz.includes('Dubai')) return '+971';
+    if (tz.includes('Kuala_Lumpur')) return '+60';
+    if (tz.includes('Singapore')) return '+65';
+    if (tz.includes('London') || lang === 'en-gb') return '+44';
+    if (tz.startsWith('America/') || lang === 'en-us' || lang === 'en-ca') return '+1';
+  } catch {}
+  return '+880';
+};
+
 const Register: React.FC = () => {
   const [formData, setFormData] = useState({
     firstName: '',
     lastName: '',
     username: '',
-    password: ''
+    password: '',
+    countryCode: detectDefaultCountryCode(),
+    phoneNumber: ''
   });
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -54,12 +73,23 @@ const Register: React.FC = () => {
           const emailBase = result.user.email?.split('@')[0] || result.user.uid.substring(0, 8);
           const uniqueUsername = await ensureUniqueUsername(emailBase, result.user.uid);
           const bio = await generateBio(uniqueUsername);
+          let optionalPhoneHash: string | undefined;
+          if (formData.phoneNumber.trim()) {
+            try {
+              const { normalizePhoneNumber, sha256Hex } = await import('@/services/contactsSyncService');
+              const normalized = normalizePhoneNumber(formData.phoneNumber.trim(), formData.countryCode || '+880');
+              if (normalized) {
+                optionalPhoneHash = await sha256Hex(normalized);
+              }
+            } catch {}
+          }
           const newProfile = {
              username: uniqueUsername,
              display_name: result.user.displayName || uniqueUsername,
              email: result.user.email,
              bio: bio,
              avatar_url: result.user.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${uniqueUsername}`,
+             ...(optionalPhoneHash ? { phone_hash: optionalPhoneHash, discoverable_by_phone: true } : {}),
              created_at: new Date().toISOString()
           };
           try {
@@ -139,6 +169,24 @@ const Register: React.FC = () => {
       return;
     }
 
+    let optionalPhoneHash: string | undefined;
+    if (formData.phoneNumber.trim()) {
+      try {
+        const { normalizePhoneNumber, sha256Hex } = await import('@/services/contactsSyncService');
+        const normalized = normalizePhoneNumber(formData.phoneNumber.trim(), formData.countryCode || '+880');
+        if (!normalized) {
+          setError('Please enter a valid phone number or leave it blank.');
+          setLoading(false);
+          return;
+        }
+        optionalPhoneHash = await sha256Hex(normalized);
+      } catch {
+        setError('Could not process phone number. You can leave it blank and sign up.');
+        setLoading(false);
+        return;
+      }
+    }
+
     try {
       const fakeEmail = `${usernameLower}@nextmedia.app`;
       
@@ -152,6 +200,7 @@ const Register: React.FC = () => {
           display_name: formData.lastName ? `${formData.firstName.trim()} ${formData.lastName.trim()}` : formData.firstName.trim(),
           bio: bio,
           avatar_url: `https://api.dicebear.com/7.x/avataaars/svg?seed=${usernameLower}`,
+          ...(optionalPhoneHash ? { phone_hash: optionalPhoneHash, discoverable_by_phone: true } : {}),
           created_at: new Date().toISOString()
       };
         
@@ -249,10 +298,39 @@ const Register: React.FC = () => {
             />
           </div>
 
+          <div className="flex gap-2.5">
+            <div className="w-24 shrink-0">
+              <input
+                type="text"
+                inputMode="tel"
+                aria-label="Country code"
+                maxLength={6}
+                value={formData.countryCode}
+                placeholder="+880"
+                onChange={e => {
+                  const raw = e.target.value.replace(/[^0-9+]/g, '');
+                  const clean = raw ? (raw.startsWith('+') ? `+${raw.slice(1).replace(/\+/g, '')}` : `+${raw.replace(/\+/g, '')}`) : '';
+                  setFormData({...formData, countryCode: clean});
+                }}
+                className="w-full p-4 bg-white/5 border border-white/10 rounded-xl outline-none focus:border-[#1877F2] focus:bg-white/10 text-white placeholder-gray-500 font-bold text-center tabular-nums transition-all"
+              />
+            </div>
+            <div className="relative flex-1 min-w-0">
+              <Phone size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" />
+              <input
+                type="tel"
+                value={formData.phoneNumber}
+                placeholder="Phone number (optional)"
+                onChange={e => setFormData({...formData, phoneNumber: e.target.value})}
+                className="w-full p-4 pl-12 bg-white/5 border border-white/10 rounded-xl outline-none focus:border-[#1877F2] focus:bg-white/10 text-white placeholder-gray-500 font-medium transition-all"
+              />
+            </div>
+          </div>
+
           {error && <p className="text-red-400 text-sm text-center font-bold bg-red-500/10 p-3 rounded-xl border border-red-500/20">{error}</p>}
 
           <p className="text-xs text-gray-500 text-center px-4 leading-relaxed">
-            By clicking Sign Up, you agree to our <span className="text-gray-300 font-bold cursor-pointer hover:underline">Terms</span>, <span className="text-gray-300 font-bold cursor-pointer hover:underline">Privacy Policy</span> and <span className="text-gray-300 font-bold cursor-pointer hover:underline">Cookies Policy</span>.
+            By clicking Sign Up, you agree to our <span className="text-gray-300 font-bold">Terms</span>, <Link to="/privacy-policy" className="text-gray-300 font-bold hover:underline">Privacy Policy</Link> and <span className="text-gray-300 font-bold">Cookies Policy</span>.
           </p>
 
           <button 
