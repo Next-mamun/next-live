@@ -265,11 +265,13 @@ export const requestAndroidContactsPermission = (): Promise<{
     } catch {}
 
     let settled = false;
+    let pollId: ReturnType<typeof setInterval> | null = null;
     const finish = (res: { granted: boolean; permanentlyDenied?: boolean }) => {
       if (settled) return;
       settled = true;
       window.removeEventListener('next_contacts_permission_result', onResult as EventListener);
       clearTimeout(timer);
+      if (pollId) clearInterval(pollId);
       resolve(res);
     };
 
@@ -288,6 +290,16 @@ export const requestAndroidContactsPermission = (): Promise<{
         finish({ granted: false });
       }
     }, 45_000);
+
+    if (typeof bridge.hasContactPermission === 'function') {
+      pollId = setInterval(() => {
+        try {
+          if (bridge.hasContactPermission?.()) {
+            finish({ granted: true, permanentlyDenied: false });
+          }
+        } catch {}
+      }, 250);
+    }
 
     window.addEventListener('next_contacts_permission_result', onResult as EventListener);
     try {

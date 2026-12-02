@@ -246,6 +246,9 @@ export function getAllowedCorsOrigin(req: any): string | null {
 export function applySecurityHeaders(res: any): void {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=()');
+  res.setHeader(
+    'Permissions-Policy',
+    'camera=(self "https://nexto-done.vercel.app" "https://next-ielts.vercel.app"), microphone=(self "https://nexto-done.vercel.app" "https://next-ielts.vercel.app"), geolocation=()'
+  );
   res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
 }

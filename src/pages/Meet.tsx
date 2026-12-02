@@ -12,8 +12,14 @@ import { toast } from 'sonner';
 import { VideoStreamPlayer } from '@/components/VideoStreamPlayer';
 import { RemoteAudioStream } from '@/components/RemoteAudioStream';
 import { ProfileAvatar } from '@/components/ProfileAvatar';
-import { getDynamicIceConfig, HD_AUDIO_CONSTRAINTS } from '@/lib/webrtcConfig';
+import { getDynamicIceConfig } from '@/lib/webrtcConfig';
 import { useContentFilter } from '@/hooks/useContentFilter';
+import {
+  createSafeAudioRecorder,
+  getMediaPermissionErrorMessage,
+  requestAudioStream,
+  requestCallMediaStream,
+} from '@/services/permissionsService';
 
 interface UserProfile {
   id: string;
@@ -565,15 +571,7 @@ const Meet: React.FC = () => {
   // MODULE 3: CALL ENGINE (HD AUDIO & ZERO FLICKERING)
   // --------------------------------------------------------------------------
   const getMediaStreamWithHDAudio = async (type: 'AUDIO' | 'VIDEO') => {
-    return await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-        sampleRate: 48000
-      },
-      video: type === 'VIDEO'
-    });
+    return await requestCallMediaStream(type);
   };
 
   const startCall = async (type: 'AUDIO' | 'VIDEO') => {
@@ -596,7 +594,12 @@ const Meet: React.FC = () => {
         peerRef.current!.call(p.id, stream, { metadata: { type } });
       });
     } catch (err) {
-      toast.error(type === 'VIDEO' ? 'Camera or Mic access denied.' : 'Mic access denied.');
+      toast.error(
+        getMediaPermissionErrorMessage(
+          err,
+          type === 'VIDEO' ? 'Camera or Mic access denied.' : 'Mic access denied.'
+        )
+      );
     }
   };
 
@@ -641,7 +644,7 @@ const Meet: React.FC = () => {
         peerRef.current!.call(p.id, stream, { metadata: { type } });
       });
     } catch (err) {
-      toast.error('Media access denied.');
+      toast.error(getMediaPermissionErrorMessage(err, 'Media access denied.'));
     }
   };
 
@@ -751,18 +754,20 @@ const Meet: React.FC = () => {
   };
 
   const startRecording = async () => {
+    let stream: MediaStream | null = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      mediaRecorderRef.current = new MediaRecorder(stream);
+      stream = await requestAudioStream({ highQuality: false });
+      const { recorder, mimeType } = createSafeAudioRecorder(stream);
+      mediaRecorderRef.current = recorder;
       audioChunksRef.current = [];
 
-      mediaRecorderRef.current.ondataavailable = (e) => {
+      recorder.ondataavailable = (e) => {
         if (e.data.size > 0) audioChunksRef.current.push(e.data);
       };
 
-      mediaRecorderRef.current.onstop = () => {
-        const mimeType = mediaRecorderRef.current?.mimeType || 'audio/webm';
-        const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
+      const activeStream = stream;
+      recorder.onstop = () => {
+        const audioBlob = new Blob(audioChunksRef.current, { type: mimeType || 'audio/webm' });
         const reader = new FileReader();
         reader.readAsDataURL(audioBlob);
         reader.onloadend = () => {
@@ -770,10 +775,10 @@ const Meet: React.FC = () => {
           setRecordState('PREVIEW');
           setIsViewOnce(false);
         };
-        stream.getTracks().forEach(track => track.stop());
+        activeStream.getTracks().forEach(track => track.stop());
       };
 
-      mediaRecorderRef.current.start();
+      recorder.start();
       setRecordState('RECORDING');
       setRecordingDuration(0);
 
@@ -781,7 +786,12 @@ const Meet: React.FC = () => {
         setRecordingDuration(prev => prev + 1);
       }, 1000);
     } catch (err) {
-      toast.error('Microphone access denied.');
+      if (stream) {
+        try {
+          stream.getTracks().forEach(track => track.stop());
+        } catch {}
+      }
+      toast.error(getMediaPermissionErrorMessage(err, 'Microphone access denied.'));
     }
   };
 

@@ -129,12 +129,50 @@ if (typeof window !== 'undefined') {
 export const requestNotificationPermission = async () => {
   // Check if running inside our Android WebView with a JavascriptInterface named "AndroidApp"
   if (typeof window !== 'undefined' && (window as any).AndroidApp && typeof (window as any).AndroidApp.requestPushPermission === 'function') {
-    console.log('Running in Android WebView. Requesting native push permission...');
+    const bridge = (window as any).AndroidApp;
     try {
-      (window as any).AndroidApp.requestPushPermission();
-    } catch (_) {}
-    await flushPendingFCMToken();
-    return true; // Token will arrive asynchronously via setAndroidFCMToken
+      if (typeof bridge.hasPushPermission === 'function' && bridge.hasPushPermission()) {
+        await flushPendingFCMToken();
+        return true;
+      }
+
+      const nativeResult = await new Promise<boolean>((resolve) => {
+        let settled = false;
+        let timerId: ReturnType<typeof setTimeout> | null = null;
+        const finish = (granted: boolean) => {
+          if (settled) return;
+          settled = true;
+          window.removeEventListener('next_media_permission_result', onEvent as EventListener);
+          if (timerId) clearTimeout(timerId);
+          resolve(granted);
+        };
+        const onEvent = (ev: CustomEvent<{ kind?: string; granted?: boolean }>) => {
+          if (ev?.detail?.kind && ev.detail.kind !== 'notifications') return;
+          finish(Boolean(ev?.detail?.granted));
+        };
+        window.addEventListener('next_media_permission_result', onEvent as EventListener);
+        try {
+          bridge.requestPushPermission();
+        } catch {
+          finish(false);
+          return;
+        }
+        timerId = setTimeout(() => {
+          try {
+            if (typeof bridge.hasPushPermission === 'function') {
+              finish(Boolean(bridge.hasPushPermission()));
+              return;
+            }
+          } catch {}
+          finish(true);
+        }, typeof bridge.hasPushPermission === 'function' ? 12000 : 1200);
+      });
+
+      await flushPendingFCMToken();
+      return nativeResult;
+    } catch (_) {
+      return false;
+    }
   }
 
   if (typeof window === 'undefined' || !("Notification" in window)) {

@@ -1,19 +1,11 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Camera, Video, RotateCcw, X, Check, RefreshCw, StopCircle } from 'lucide-react';
 import { toast } from 'sonner';
-
-const getSupportedVideoMimeType = (): string => {
-  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
-    return '';
-  }
-  const candidates = [
-    'video/webm;codecs=vp8,opus',
-    'video/webm;codecs=vp9,opus',
-    'video/webm',
-    'video/mp4',
-  ];
-  return candidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
-};
+import {
+  createSafeVideoRecorder,
+  getMediaPermissionErrorMessage,
+  requestCameraStream,
+} from '@/services/permissionsService';
 
 interface CameraCaptureProps {
   onCapture: (mediaUrl: string, type: 'image' | 'video') => void;
@@ -33,6 +25,7 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [filter, setFilter] = useState<string>('none');
   const [hasPermission, setHasPermission] = useState<boolean | null>(null);
+  const [permissionError, setPermissionError] = useState<string>('');
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -62,11 +55,12 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
   const startCamera = useCallback(async () => {
     try {
       stopActiveStream();
-      const constraints: MediaStreamConstraints = {
-        video: { facingMode, width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: true
-      };
-      const newStream = await navigator.mediaDevices.getUserMedia(constraints);
+      setPermissionError('');
+      const { stream: newStream } = await requestCameraStream({
+        facingMode,
+        withAudio: true,
+        preferHD: true,
+      });
       streamRef.current = newStream;
       setStream(newStream);
       setHasPermission(true);
@@ -76,21 +70,10 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
       }
     } catch (err) {
       console.warn('Camera access denied or failed:', err);
-      // Fallback to video-only if audio fails
-      try {
-        const videoOnlyStream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode }
-        });
-        streamRef.current = videoOnlyStream;
-        setStream(videoOnlyStream);
-        setHasPermission(true);
-        if (videoRef.current) {
-          videoRef.current.srcObject = videoOnlyStream;
-          videoRef.current.play().catch(() => {});
-        }
-      } catch (e2) {
-        setHasPermission(false);
-      }
+      setHasPermission(false);
+      setPermissionError(
+        getMediaPermissionErrorMessage(err, 'ক্যামেরা ব্যবহারের অনুমতি পাওয়া যায়নি।')
+      );
     }
   }, [facingMode, stopActiveStream]);
 
@@ -140,11 +123,7 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
     if (!activeStream) return;
     recordedChunksRef.current = [];
     try {
-      const mimeType = getSupportedVideoMimeType();
-      const recorder = mimeType
-        ? new MediaRecorder(activeStream, { mimeType })
-        : new MediaRecorder(activeStream);
-      const outputType = mimeType || recorder.mimeType || 'video/webm';
+      const { recorder, mimeType: outputType } = createSafeVideoRecorder(activeStream);
       recorder.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) {
           recordedChunksRef.current.push(e.data);
@@ -235,9 +214,12 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
         {hasPermission === false && (
           <div className="text-center p-6 space-y-3">
             <Camera size={44} className="mx-auto text-red-500 opacity-80" />
-            <p className="text-sm font-semibold">ক্যামেরা ব্যবহারের অনুমতি পাওয়া যায়নি</p>
-            <p className="text-xs text-white/60">ব্রাউজারের সেটিংস থেকে ক্যামেরা পারমিশন এলাউ করুন।</p>
+            <p className="text-sm font-semibold">ক্যামেরা চালু করা যায়নি</p>
+            <p className="text-xs text-white/70 max-w-xs mx-auto">
+              {permissionError || 'ব্রাউজার বা অ্যাপের সেটিংস থেকে ক্যামেরা ও মাইক্রোফোন পারমিশন এলাউ করুন।'}
+            </p>
             <button
+              type="button"
               onClick={startCamera}
               className="px-4 py-2 bg-[#1877F2] hover:bg-blue-600 text-white rounded-full text-xs font-bold transition-all"
             >

@@ -42,6 +42,13 @@ import { toast } from 'sonner';
 import { useContentFilter } from '@/hooks/useContentFilter';
 import { StatusRibbon } from '@/components/status/StatusRibbon';
 import { AvatarWithStatusMenu } from '@/components/status/AvatarWithStatusMenu';
+import {
+  createSafeAudioRecorder,
+  getMediaPermissionErrorMessage,
+  MediaPermissionError,
+  openAndroidAppSettings,
+  requestAudioStream,
+} from '@/services/permissionsService';
 
 const safeFormatChatTime = (val: any) => {
   if (!val) return '';
@@ -2504,25 +2511,10 @@ const Messages: React.FC = () => {
   }, [currentUser?.id, chatViewMode, selectedChat?.id, queryClient]);
 
   const startRecording = async () => {
+    let stream: MediaStream | null = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mimeTypes = [
-        'audio/webm;codecs=opus',
-        'audio/mp4;codecs=mp4a.40.2',
-        'audio/ogg;codecs=opus',
-        'audio/webm'
-      ];
-      let selectedMimeType = '';
-      for (const mimeType of mimeTypes) {
-        if (MediaRecorder.isTypeSupported(mimeType)) {
-          selectedMimeType = mimeType;
-          break;
-        }
-      }
-      const mediaRecorder = new MediaRecorder(stream, {
-        mimeType: selectedMimeType || undefined,
-        audioBitsPerSecond: 128000
-      });
+      stream = await requestAudioStream({ highQuality: false });
+      const { recorder: mediaRecorder, mimeType: selectedMimeType } = createSafeAudioRecorder(stream);
       mediaRecorderRef.current = mediaRecorder;
       audioChunksRef.current = [];
 
@@ -2530,21 +2522,24 @@ const Messages: React.FC = () => {
         if (e.data.size > 0) audioChunksRef.current.push(e.data);
       };
 
+      const activeStream = stream;
       mediaRecorder.onstop = () => {
         const audioBlob = new Blob(audioChunksRef.current, { type: selectedMimeType || 'audio/webm' });
-        
+
         let fileExt = 'webm';
         if (selectedMimeType.includes('mp4')) fileExt = 'mp4';
         else if (selectedMimeType.includes('ogg')) fileExt = 'ogg';
 
-        const audioFile = new File([audioBlob], `voice_message.${fileExt}`, { type: selectedMimeType || 'audio/webm' });
-        
+        const audioFile = new File([audioBlob], `voice_message.${fileExt}`, {
+          type: selectedMimeType || 'audio/webm'
+        });
+
         setRecordedAudio({
           file: audioFile,
           url: URL.createObjectURL(audioBlob)
         });
-        
-        stream.getTracks().forEach(track => track.stop());
+
+        activeStream.getTracks().forEach(track => track.stop());
       };
 
       mediaRecorder.start();
@@ -2554,14 +2549,27 @@ const Messages: React.FC = () => {
         setRecordingDuration(prev => prev + 1);
       }, 1000);
     } catch (err: any) {
-      console.error("Error accessing microphone:", err);
-      if (err.message === "MediaDevicesNotSupported") {
-         alert("Microphone is not supported in this environment or connection is not secure. Please open the app in a new tab.");
-      } else if (err.name === 'NotAllowedError' || err.message.includes('Permission denied')) {
-         alert("Microphone access is denied. Please unblock it by clicking the lock icon (🔒) or settings (⚙️) icon next to the browser's address bar, and allow microphone permissions. You may need to refresh the page after changing the setting.");
-      } else {
-         alert("Could not access microphone: " + err.message);
+      if (stream) {
+        try {
+          stream.getTracks().forEach((track) => track.stop());
+        } catch {}
       }
+      console.error('Error accessing microphone:', err);
+      const msg = getMediaPermissionErrorMessage(err, 'Could not access microphone.');
+      const isDenied = err instanceof MediaPermissionError && (err.code === 'denied' || err.code === 'permanently_denied');
+      const canOpenNativeSettings = isDenied && typeof (window as any)?.AndroidApp?.openAppSettings === 'function';
+
+      toast.error(msg, {
+        duration: 6000,
+        ...(canOpenNativeSettings
+          ? {
+              action: {
+                label: 'App Settings',
+                onClick: () => openAndroidAppSettings(),
+              },
+            }
+          : {}),
+      });
     }
   };
 

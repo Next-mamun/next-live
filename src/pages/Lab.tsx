@@ -5,19 +5,11 @@ import {
   Maximize2, Minimize2, Sparkles, X, Check
 } from 'lucide-react';
 import { toast } from 'sonner';
-
-const getSupportedVideoMimeType = (): string => {
-  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
-    return '';
-  }
-  const candidates = [
-    'video/webm;codecs=vp8,opus',
-    'video/webm;codecs=vp9,opus',
-    'video/webm',
-    'video/mp4',
-  ];
-  return candidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
-};
+import {
+  createSafeVideoRecorder,
+  getMediaPermissionErrorMessage,
+  requestCameraStream,
+} from '@/services/permissionsService';
 
 // Safe pushState to prevent DOMException / SecurityError crashes in iframes & WebViews
 const safePushState = (data: any) => {
@@ -157,6 +149,7 @@ const Lab: React.FC = () => {
   const [recordedVideoExt, setRecordedVideoExt] = useState<'webm' | 'mp4'>('webm');
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [hasCameraPermission, setHasCameraPermission] = useState<boolean | null>(null);
+  const [cameraError, setCameraError] = useState<string>('');
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -186,11 +179,12 @@ const Lab: React.FC = () => {
   const startCamera = useCallback(async () => {
     try {
       stopActiveStream();
-      const constraints: MediaStreamConstraints = {
-        video: { facingMode, width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: true
-      };
-      const newStream = await navigator.mediaDevices.getUserMedia(constraints);
+      setCameraError('');
+      const { stream: newStream } = await requestCameraStream({
+        facingMode,
+        withAudio: true,
+        preferHD: true,
+      });
       streamRef.current = newStream;
       setHasCameraPermission(true);
       if (videoRef.current) {
@@ -198,17 +192,13 @@ const Lab: React.FC = () => {
         videoRef.current.play().catch(() => {});
       }
     } catch (err) {
-      try {
-        const videoOnly = await navigator.mediaDevices.getUserMedia({ video: { facingMode } });
-        streamRef.current = videoOnly;
-        setHasCameraPermission(true);
-        if (videoRef.current) {
-          videoRef.current.srcObject = videoOnly;
-          videoRef.current.play().catch(() => {});
-        }
-      } catch (e2) {
-        setHasCameraPermission(false);
-      }
+      setHasCameraPermission(false);
+      setCameraError(
+        getMediaPermissionErrorMessage(
+          err,
+          'Please allow camera permissions in your app or browser settings to use Camera Studio.'
+        )
+      );
     }
   }, [facingMode, stopActiveStream]);
 
@@ -270,11 +260,7 @@ const Lab: React.FC = () => {
     if (!activeStream) return;
     recordedChunksRef.current = [];
     try {
-      const mimeType = getSupportedVideoMimeType();
-      const recorder = mimeType
-        ? new MediaRecorder(activeStream, { mimeType })
-        : new MediaRecorder(activeStream);
-      const outputType = mimeType || recorder.mimeType || 'video/webm';
+      const { recorder, mimeType: outputType } = createSafeVideoRecorder(activeStream);
       recorder.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) {
           recordedChunksRef.current.push(e.data);
@@ -671,8 +657,11 @@ const Lab: React.FC = () => {
                     <div className="absolute inset-0 flex flex-col items-center justify-center text-white bg-black/85 p-6 text-center">
                       <Camera size={48} className="text-gray-500 mb-3" />
                       <h3 className="text-lg font-bold mb-1">Camera Access Required</h3>
-                      <p className="text-xs text-gray-400 max-w-xs mb-4">Please allow camera permissions in your browser to use Camera Studio.</p>
+                      <p className="text-xs text-gray-400 max-w-xs mb-4">
+                        {cameraError || 'Please allow camera permissions in your app or browser settings to use Camera Studio.'}
+                      </p>
                       <button
+                        type="button"
                         onClick={startCamera}
                         className="px-5 py-2.5 bg-[#1877F2] text-white rounded-full text-xs font-bold hover:bg-blue-600 transition-all"
                       >

@@ -982,7 +982,11 @@ const Settings: React.FC = () => {
 
   const [notificationPermission, setNotificationPermission] = useState(() => {
     try {
-      return typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'denied';
+      const bridge = typeof window !== 'undefined' ? (window as any).AndroidApp : undefined;
+      if (bridge && typeof bridge.hasPushPermission === 'function') {
+        return bridge.hasPushPermission() ? 'granted' : 'default';
+      }
+      return typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'default';
     } catch {
       return 'denied';
     }
@@ -1766,14 +1770,10 @@ const Settings: React.FC = () => {
                           const granted = await requestNotificationPermission();
                           if (granted) {
                             toast.success('Notifications Enabled!');
-                            try {
-                              if ('Notification' in window) {
-                                setNotificationPermission(Notification.permission);
-                              }
-                            } catch {}
+                            setNotificationPermission('granted');
                           } else {
                             toast.error(
-                              'Notification permission is blocked. Please allow notifications in your browser settings.'
+                              'Notification permission is blocked. Please allow notifications in your App or browser settings.'
                             );
                           }
                         }}

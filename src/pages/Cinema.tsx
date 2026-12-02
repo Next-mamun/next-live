@@ -16,6 +16,12 @@ import { ProfileAvatar } from '@/components/ProfileAvatar';
 import { getDynamicIceConfig } from '@/lib/webrtcConfig';
 import { useContentFilter } from '@/hooks/useContentFilter';
 import { supabase } from '@/lib/supabase';
+import {
+  getMediaPermissionErrorMessage,
+  requestAudioStream,
+  requestCallMediaStream,
+  requestCameraStream,
+} from '@/services/permissionsService';
 
 // Types
 interface UserProfile {
@@ -953,10 +959,19 @@ const Cinema: React.FC = () => {
   // --------------------------------------------------------------------------
   const getMediaStream = async (reqAudio: boolean, reqVideo: boolean) => {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: reqAudio ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true, sampleRate: 48000 } : false,
-        video: reqVideo
-      });
+      let stream: MediaStream;
+      if (reqAudio && reqVideo) {
+        stream = await requestCallMediaStream('VIDEO');
+      } else if (reqAudio) {
+        stream = await requestAudioStream({ highQuality: true });
+      } else {
+        const res = await requestCameraStream({
+          facingMode: 'user',
+          withAudio: false,
+          preferHD: false,
+        });
+        stream = res.stream;
+      }
 
       let masterStream: MediaStream = (window as any).cinemaLocalStream;
       if (masterStream) {
@@ -977,7 +992,12 @@ const Cinema: React.FC = () => {
       callAllPresentPeers(masterStream);
       return masterStream;
     } catch (e) {
-      toast.error(reqVideo ? 'Camera permission denied' : 'Microphone permission denied');
+      toast.error(
+        getMediaPermissionErrorMessage(
+          e,
+          reqVideo ? 'Camera permission denied' : 'Microphone permission denied'
+        )
+      );
       return null;
     }
   };
