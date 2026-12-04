@@ -44,12 +44,13 @@ const Register: React.FC = () => {
   const location = useLocation();
   const searchParams = new URLSearchParams(location.search);
   const returnUrl = normalizeAppRoute(searchParams.get('returnUrl') || '/');
+  const forceSsoReauth = searchParams.get('sso_reauth') === '1';
 
   React.useEffect(() => {
-    if (currentUser) {
-      navigate(returnUrl, { replace: true });
-    }
-  }, [currentUser, navigate, returnUrl]);
+    if (!currentUser) return;
+    if (forceSsoReauth && !auth.currentUser) return;
+    navigate(returnUrl, { replace: true });
+  }, [currentUser, navigate, returnUrl, forceSsoReauth]);
 
   const handleGoogleLogin = async () => {
     try {
@@ -367,7 +368,14 @@ const Register: React.FC = () => {
             {isGoogleLoading ? 'Connecting...' : 'Sign up with Google'}
           </button>
 
-          <Link to={returnUrl && returnUrl !== '/' ? `/login?returnUrl=${encodeURIComponent(returnUrl)}` : '/login'} className="text-gray-400 text-center mt-4 text-sm hover:text-white font-bold transition-colors">
+          <Link
+            to={
+              returnUrl && returnUrl !== '/'
+                ? `/login?returnUrl=${encodeURIComponent(returnUrl)}${forceSsoReauth ? '&sso_reauth=1' : ''}`
+                : '/login'
+            }
+            className="text-gray-400 text-center mt-4 text-sm hover:text-white font-bold transition-colors"
+          >
             Already have an account? Log in
           </Link>
 

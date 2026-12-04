@@ -24,12 +24,21 @@ const Login: React.FC = () => {
 
   const searchParams = new URLSearchParams(location.search);
   const returnUrl = normalizeAppRoute(searchParams.get('returnUrl') || '/');
+  const forceSsoReauth = searchParams.get('sso_reauth') === '1';
+  const isNextoSsoFlow =
+    returnUrl === '/sso' ||
+    returnUrl.startsWith('/sso?') ||
+    returnUrl.startsWith('/sso/') ||
+    returnUrl.startsWith('/oauth/authorize') ||
+    returnUrl.startsWith('/auth/authorize') ||
+    returnUrl.startsWith('/auth/sso') ||
+    returnUrl.startsWith('/authorize');
 
   React.useEffect(() => {
-    if (currentUser) {
-      navigate(returnUrl, { replace: true });
-    }
-  }, [currentUser, navigate, returnUrl]);
+    if (!currentUser) return;
+    if (forceSsoReauth && !auth.currentUser) return;
+    navigate(returnUrl, { replace: true });
+  }, [currentUser, navigate, returnUrl, forceSsoReauth]);
 
   const handleGoogleLogin = async () => {
     try {
@@ -265,6 +274,11 @@ const Login: React.FC = () => {
       </div>
 
       <div className="w-full max-w-[400px] bg-white/10 p-8 rounded-3xl shadow-2xl border border-white/10 backdrop-blur-xl">
+        {isNextoSsoFlow && (
+          <div className="mb-5 px-3.5 py-2.5 rounded-xl bg-[#1877F2]/20 border border-[#1877F2]/35 text-xs sm:text-sm font-semibold text-blue-200 text-center">
+            Sign in with your Next account to continue to Nexto AI
+          </div>
+        )}
         <form onSubmit={handleLogin} className="flex flex-col gap-5">
           <div className="relative">
             <User size={20} className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" />
@@ -300,7 +314,11 @@ const Login: React.FC = () => {
           </button>
 
           <Link 
-            to={returnUrl && returnUrl !== '/' ? `/register?returnUrl=${encodeURIComponent(returnUrl)}` : '/register'}
+            to={
+              returnUrl && returnUrl !== '/'
+                ? `/register?returnUrl=${encodeURIComponent(returnUrl)}${forceSsoReauth ? '&sso_reauth=1' : ''}`
+                : '/register'
+            }
             className="bg-white/5 text-white py-4 rounded-xl text-lg font-bold hover:bg-white/10 transition-all text-center active:scale-[0.98] border border-white/10"
           >
             Create new account

@@ -5,6 +5,8 @@ import path from 'path';
 export interface VerifiedCaller {
   uid: string;
   email?: string;
+  name?: string;
+  picture?: string;
 }
 
 const rateLimitStore = new Map<string, { count: number; resetAt: number }>();
@@ -153,6 +155,8 @@ export async function verifyFirebaseCaller(req: any, customHeaderName?: string):
     return {
       uid: decoded.uid,
       email: typeof decoded.email === 'string' ? decoded.email : undefined,
+      name: typeof decoded.name === 'string' ? decoded.name : undefined,
+      picture: typeof decoded.picture === 'string' ? decoded.picture : undefined,
     };
   } catch (err: any) {
     console.warn('[auth] verifyIdToken rejected caller:', err?.code || err?.message || 'invalid_token');
@@ -177,6 +181,11 @@ const ALLOWED_ROUTE_PREFIXES = [
   '/child-safety',
   '/privacy-policy',
   '/settings',
+  '/sso',
+  '/sso/',
+  '/oauth/',
+  '/auth/',
+  '/authorize',
 ];
 
 export function sanitizeInternalAppUrl(rawUrl: unknown, fallback = '/'): string {

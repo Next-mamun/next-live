@@ -17,6 +17,7 @@ import {
   sanitizeInternalAppUrl,
   verifyFirebaseCaller,
 } from './api/_security';
+import { handleSsoAuthorizeRequest } from './api/_sso';
 
 function getValidSupabaseUrl(): string {
   let raw =
@@ -197,6 +198,9 @@ async function startServer() {
   });
 
   app.use(express.json({ limit: '10mb' }));
+
+  app.all('/api/sso/authorize', (req, res) => handleSsoAuthorizeRequest(req, res));
+  app.all('/api/auth/authorize', (req, res) => handleSsoAuthorizeRequest(req, res));
 
   // Public minimal health endpoint; detailed diagnostics require HEALTH_CHECK_SECRET
   app.get('/api/health', async (req, res) => {

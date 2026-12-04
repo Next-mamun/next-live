@@ -5,7 +5,7 @@ import {
   ensureFirebaseAdmin,
   getClientIp,
   verifyFirebaseCaller,
-} from './_security';
+} from './_security.js';
 
 ensureFirebaseAdmin();
 

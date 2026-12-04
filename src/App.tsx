@@ -155,6 +155,7 @@ const Meet = safeLazy(() => import('@/pages/Meet'));
 const ChildSafety = safeLazy(() => import('@/pages/ChildSafety'));
 const Features = safeLazy(() => import('@/pages/Features'));
 const PrivacyPolicy = safeLazy(() => import('@/pages/PrivacyPolicy'));
+const SsoAuthorize = safeLazy(() => import('@/pages/SsoAuthorize'));
 
 const InitialPageSkeleton: React.FC = () => (
   <div className="max-w-2xl mx-auto px-3 sm:px-4 pt-3 pb-10 space-y-4">
@@ -292,6 +293,12 @@ const ROUTE_SEO_META: Array<{
     description: 'Join Next for free to connect with friends, watch Cinema together, and use Nexto AI.',
     canonicalPath: () => '/register',
   },
+  {
+    match: (p) => p.startsWith('/sso/') || p === '/oauth/authorize' || p === '/authorize',
+    title: 'Continue with Next | SSO Authorize',
+    description: 'Sign in with your Next account to authorize Nexto AI.',
+    canonicalPath: () => '/sso/authorize',
+  },
 ];
 
 const RouteSeo: React.FC = () => {
@@ -345,7 +352,14 @@ const AppLayout: React.FC = () => {
   const { currentUser } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
-  const isAuthPage = location.pathname === '/login' || location.pathname === '/register';
+  const isSsoPage =
+    location.pathname === '/sso' ||
+    location.pathname.startsWith('/sso/') ||
+    location.pathname === '/oauth/authorize' ||
+    location.pathname === '/auth/authorize' ||
+    location.pathname === '/auth/sso' ||
+    location.pathname === '/authorize';
+  const isAuthPage = location.pathname === '/login' || location.pathname === '/register' || isSsoPage;
   const isMessages = location.pathname.startsWith('/messages');
   const isCinema = location.pathname.startsWith('/cinema');
   const isMeet = location.pathname.startsWith('/meet');
@@ -854,7 +868,7 @@ const AppLayout: React.FC = () => {
         onTouchEnd={onTouchEnd}
       >
         {!isAuthPage && <Navbar />}
-        {currentUser && (
+        {!isAuthPage && currentUser && (
           <div className="hidden lg:block xl:min-w-[300px] shrink-0 sticky top-14 h-[calc(100vh-3.5rem)] overflow-y-auto">
             <Suspense fallback={null}>
               <Sidebar />
@@ -917,9 +931,33 @@ const AppLayout: React.FC = () => {
               />
               <Route path="/profile/:username" element={<Profile />} />
 
-              {/* Auth Pages */}
-              <Route path="/login" element={!currentUser ? <Login /> : <AuthRouteRedirect />} />
-              <Route path="/register" element={!currentUser ? <Register /> : <AuthRouteRedirect />} />
+              {/* Auth & SSO Pages */}
+              <Route
+                path="/login"
+                element={
+                  !currentUser || location.search.includes('sso_reauth=1') ? (
+                    <Login />
+                  ) : (
+                    <AuthRouteRedirect />
+                  )
+                }
+              />
+              <Route
+                path="/register"
+                element={
+                  !currentUser || location.search.includes('sso_reauth=1') ? (
+                    <Register />
+                  ) : (
+                    <AuthRouteRedirect />
+                  )
+                }
+              />
+              <Route path="/sso" element={<SsoAuthorize />} />
+              <Route path="/sso/authorize" element={<SsoAuthorize />} />
+              <Route path="/oauth/authorize" element={<SsoAuthorize />} />
+              <Route path="/auth/authorize" element={<SsoAuthorize />} />
+              <Route path="/auth/sso" element={<SsoAuthorize />} />
+              <Route path="/authorize" element={<SsoAuthorize />} />
 
               {/* Protected Features with Guest Locked View */}
               <Route 
@@ -1559,7 +1597,7 @@ const App: React.FC = () => {
     // Defer Firebase Auth SDK download until AFTER first UI page paints on cold guest visits!
     const storedUserExists = Boolean(safeGetStoredUser());
     const currentPath = typeof window !== 'undefined' ? window.location.pathname : '/';
-    const needsAuthPromptly = storedUserExists || ['/login', '/register', '/settings', '/messages', '/cinema', '/meet'].some((p) => currentPath.startsWith(p));
+    const needsAuthPromptly = storedUserExists || ['/login', '/register', '/settings', '/messages', '/cinema', '/meet', '/sso', '/oauth', '/auth', '/authorize'].some((p) => currentPath.startsWith(p));
     const authBootDelay = needsAuthPromptly ? 40 : 650;
 
     const authBootTimer = setTimeout(async () => {

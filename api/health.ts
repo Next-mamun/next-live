@@ -1,4 +1,4 @@
-import { applySecurityHeaders } from './_security';
+import { applySecurityHeaders } from './_security.js';
 
 export default async function handler(req: any, res: any) {
   applySecurityHeaders(res);
