@@ -47,8 +47,9 @@ const Login: React.FC = () => {
       const provider = new GoogleAuthProvider();
       
       const isStandalone = window.matchMedia('(display-mode: standalone)').matches || (window.navigator as any).standalone;
+      const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
       
-      if (isStandalone) {
+      if (isStandalone && !isInIframe) {
         await signInWithRedirect(auth, provider);
         return;
       }
@@ -109,9 +110,14 @@ const Login: React.FC = () => {
       
       navigate(returnUrl);
     } catch (error: any) {
-      if (error.code === 'auth/popup-blocked' || error.code === 'auth/popup-closed-by-user') {
+      const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
+      if (!isInIframe && (error.code === 'auth/popup-blocked' || error.code === 'auth/popup-closed-by-user')) {
         const provider = new GoogleAuthProvider();
         await signInWithRedirect(auth, provider);
+      } else if (isInIframe && error.code === 'auth/popup-blocked') {
+        setError('Popup was blocked inside this embedded view. Please allow popups or sign in with your account details.');
+      } else if (isInIframe && error.code === 'auth/popup-closed-by-user') {
+        setError('Google sign-in popup was closed before completing.');
       } else {
         setError(error.message);
       }

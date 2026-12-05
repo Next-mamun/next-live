@@ -1,13 +1,19 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Sparkles, Bot, Globe, MessageSquare, ArrowRight, ExternalLink, Loader2, BookOpen, Tv, Users, MessageCircle } from 'lucide-react';
 import NextoRobotStatic from '@/components/NextoRobotStatic';
+import { useNextoIframeSsoBridge } from '@/hooks/useNextoIframeSsoBridge';
 
 const NEXTO_APP_URL = 'https://nexto-done.vercel.app';
 
 const Nexto: React.FC = () => {
   const [launched, setLaunched] = useState(false);
   const [iframeLoading, setIframeLoading] = useState(true);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const { resetReadyState } = useNextoIframeSsoBridge({
+    iframeRef,
+    enabled: launched,
+  });
 
   return (
     <div className="max-w-4xl mx-auto px-4 py-6 pb-24 space-y-6">
@@ -31,8 +37,13 @@ const Nexto: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  setLaunched(true);
                   setIframeLoading(true);
+                  resetReadyState();
+                  if (launched && iframeRef.current) {
+                    iframeRef.current.src = NEXTO_APP_URL;
+                  } else {
+                    setLaunched(true);
+                  }
                 }}
                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#1877F2] hover:bg-[#166fe5] text-white font-bold text-sm shadow-md shadow-blue-500/20 transition-all active:scale-95 cursor-pointer"
               >
@@ -61,11 +72,13 @@ const Nexto: React.FC = () => {
               </div>
             )}
             <iframe
+              ref={iframeRef}
               src={NEXTO_APP_URL}
               title="Nexto AI Workspace"
               className="w-full h-full border-none"
+              referrerPolicy="strict-origin-when-cross-origin"
               onLoad={() => setIframeLoading(false)}
-              allow="microphone *; camera *; autoplay *; encrypted-media *"
+              allow="microphone *; camera *; autoplay *; encrypted-media *; clipboard-read *; clipboard-write *"
             />
           </div>
         )}

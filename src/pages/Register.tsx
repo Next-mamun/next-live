@@ -59,8 +59,9 @@ const Register: React.FC = () => {
       const provider = new GoogleAuthProvider();
       
       const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+      const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
       
-      if (isMobile) {
+      if (isMobile && !isInIframe) {
         await signInWithRedirect(auth, provider);
         return; // Redirect navigates away
       }
@@ -127,9 +128,14 @@ const Register: React.FC = () => {
       
       navigate(returnUrl, { replace: true });
     } catch (error: any) {
-      if (error.code === 'auth/popup-blocked' || error.code === 'auth/popup-closed-by-user') {
+      const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
+      if (!isInIframe && (error.code === 'auth/popup-blocked' || error.code === 'auth/popup-closed-by-user')) {
         const provider = new GoogleAuthProvider();
         await signInWithRedirect(auth, provider);
+      } else if (isInIframe && error.code === 'auth/popup-blocked') {
+        setError('Popup was blocked inside this embedded view. Please allow popups or sign up with the form below.');
+      } else if (isInIframe && error.code === 'auth/popup-closed-by-user') {
+        setError('Google sign-in popup was closed before completing.');
       } else {
         setError(error.message);
       }

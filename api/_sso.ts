@@ -334,7 +334,17 @@ export async function handleSsoAuthorizeRequest(req: any, res: any) {
   }
 
   const rawRedirectUri = body.redirect_uri ?? body.redirectUri;
-  const redirectCheck = validateNextoRedirectUri(rawRedirectUri);
+  let redirectCheck: { valid: true; url: URL } | { valid: false; error: string };
+
+  if (rawRedirectUri) {
+    redirectCheck = validateNextoRedirectUri(rawRedirectUri);
+  } else if (typeof body.origin === 'string' && body.origin.trim()) {
+    const cleanOrigin = body.origin.trim().replace(/\/+$/, '');
+    redirectCheck = validateNextoRedirectUri(`${cleanOrigin}/api/auth/next/callback`);
+  } else {
+    redirectCheck = { valid: false, error: 'Missing redirect_uri parameter.' };
+  }
+
   if (redirectCheck.valid === false) {
     return res.status(400).json({ error: redirectCheck.error });
   }

@@ -4,6 +4,7 @@ import { X, Maximize2, Minimize2, RefreshCw, Loader2 } from 'lucide-react';
 import { useTheme } from '@/contexts/AuthContext';
 import Draggable from 'react-draggable';
 import NextoRobotStatic, { NextoRobot2DSvg } from './NextoRobotStatic';
+import { useNextoIframeSsoBridge } from '@/hooks/useNextoIframeSsoBridge';
 
 const NextoRobot3D = lazy(() => import('./NextoRobot3D'));
 
@@ -24,9 +25,14 @@ const NextoRobot: React.FC = () => {
   const [hasOpenedOnce, setHasOpenedOnce] = useState(false);
   const [lookTarget, setLookTarget] = useState<{ x: number; y: number } | null>(null);
   const nodeRef = useRef<HTMLDivElement>(null);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
   const dragStartPos = useRef({ x: 0, y: 0 });
 
   const targetUrl = 'https://nexto-done.vercel.app';
+  const { resetReadyState } = useNextoIframeSsoBridge({
+    iframeRef,
+    enabled: showWindow,
+  });
 
   const handleRobotClick = () => {
     setShowWindow(true);
@@ -127,9 +133,9 @@ const NextoRobot: React.FC = () => {
                   <button
                     onClick={() => {
                       setIsLoading(true);
-                      const iframe = document.querySelector('iframe[title="Nexto Window"]') as HTMLIFrameElement;
-                      if (iframe) {
-                        iframe.src = targetUrl;
+                      resetReadyState();
+                      if (iframeRef.current) {
+                        iframeRef.current.src = targetUrl;
                       }
                     }}
                     className="p-2 hover:bg-gray-200 dark:hover:bg-gray-700 rounded-lg text-gray-500 transition-colors"
@@ -164,11 +170,13 @@ const NextoRobot: React.FC = () => {
                   </div>
                 )}
                 <iframe
+                  ref={iframeRef}
                   src={targetUrl}
                   className="w-full h-full border-none min-h-[600px]"
                   title="Nexto Window"
+                  referrerPolicy="strict-origin-when-cross-origin"
                   onLoad={() => setIsLoading(false)}
-                  allow="microphone *; camera *; display-capture *; geolocation *; autoplay *; encrypted-media *"
+                  allow="microphone *; camera *; display-capture *; geolocation *; autoplay *; encrypted-media *; clipboard-read *; clipboard-write *"
                 />
               </div>
             </motion.div>
