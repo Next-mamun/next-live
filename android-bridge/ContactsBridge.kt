@@ -9,6 +9,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import com.next.app.security.AppIntegrityGuard
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.charset.StandardCharsets
@@ -52,6 +53,7 @@ class ContactsBridge(
     @JavascriptInterface
     fun requestContactPermission() {
         activity.runOnUiThread {
+            if (!AppIntegrityGuard.isApprovedAppUrl(webView.url)) return@runOnUiThread
             if (hasContactPermission()) {
                 dispatchPermissionResult(true, permanentlyDenied = false)
             } else {
@@ -94,12 +96,15 @@ class ContactsBridge(
             return
         }
 
-        ioExecutor.execute {
-            try {
-                val hashedContacts = readNormalizeAndHashContacts(safeUserId, safeCountry)
-                dispatchSyncResult(ok = true, contacts = hashedContacts, error = null)
-            } catch (_: Exception) {
-                dispatchSyncResult(ok = false, contacts = JSONArray(), error = "sync_failed")
+        activity.runOnUiThread {
+            if (!AppIntegrityGuard.isApprovedAppUrl(webView.url)) return@runOnUiThread
+            ioExecutor.execute {
+                try {
+                    val hashedContacts = readNormalizeAndHashContacts(safeUserId, safeCountry)
+                    dispatchSyncResult(ok = true, contacts = hashedContacts, error = null)
+                } catch (_: Exception) {
+                    dispatchSyncResult(ok = false, contacts = JSONArray(), error = "sync_failed")
+                }
             }
         }
     }
@@ -216,13 +221,20 @@ class ContactsBridge(
         }
     }
 
+    private fun safeJsonForJsEval(json: JSONObject): String {
+        return json.toString()
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+    }
+
     private fun dispatchPermissionResult(granted: Boolean, permanentlyDenied: Boolean) {
-        val payload = JSONObject().apply {
+        val payload = safeJsonForJsEval(JSONObject().apply {
             put("granted", granted)
             put("permanentlyDenied", permanentlyDenied)
-        }.toString()
+        })
 
         activity.runOnUiThread {
+            if (!AppIntegrityGuard.isApprovedAppUrl(webView.url)) return@runOnUiThread
             webView.evaluateJavascript(
                 "window.dispatchEvent(new CustomEvent('next_contacts_permission_result',{detail:$payload}));",
                 null
@@ -231,13 +243,14 @@ class ContactsBridge(
     }
 
     private fun dispatchSyncResult(ok: Boolean, contacts: JSONArray, error: String?) {
-        val payload = JSONObject().apply {
+        val payload = safeJsonForJsEval(JSONObject().apply {
             put("ok", ok)
             put("contacts", contacts)
             if (error != null) put("error", error)
-        }.toString()
+        })
 
         activity.runOnUiThread {
+            if (!AppIntegrityGuard.isApprovedAppUrl(webView.url)) return@runOnUiThread
             webView.evaluateJavascript(
                 "window.dispatchEvent(new CustomEvent('next_contacts_sync_result',{detail:$payload}));",
                 null

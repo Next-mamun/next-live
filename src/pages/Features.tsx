@@ -8,6 +8,7 @@ import {
   Zap, Globe, Award, Lock, Smartphone, Copy, Check, Mail, MessageSquare
 } from 'lucide-react';
 import NextoRobotStatic from '@/components/NextoRobotStatic';
+import { sanitizeExternalUrl } from '@/lib/urlSafety';
 
 interface FeatureItem {
   id: string;
@@ -792,7 +793,7 @@ export const Features: React.FC = () => {
 
                 {feature.externalUrl ? (
                   <a
-                    href={feature.externalUrl}
+                    href={sanitizeExternalUrl(feature.externalUrl)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1.5 text-xs font-bold px-4 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/50 dark:hover:bg-blue-900/50 text-[#1877F2] transition-colors"

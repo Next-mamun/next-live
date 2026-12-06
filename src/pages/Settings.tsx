@@ -1444,7 +1444,7 @@ const Settings: React.FC = () => {
                                     onClick={() => setRobotBrightness(DEFAULT_ROBOT_BRIGHTNESS)}
                                     className="text-[11px] font-bold text-gray-500 hover:text-[#1877F2] underline transition-colors"
                                   >
-                                    Max Default
+                                    Reset (100%)
                                   </button>
                                 )}
                                 <span className="text-xs font-black text-[#1877F2] tabular-nums">

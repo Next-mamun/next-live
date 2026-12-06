@@ -11,6 +11,7 @@ import {
 
 export default async function handler(req: any, res: any) {
   applySecurityHeaders(res);
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
 
   const allowedOrigin = getAllowedCorsOrigin(req);
   if (allowedOrigin) {
@@ -25,6 +26,10 @@ export default async function handler(req: any, res: any) {
     res.setHeader('Access-Control-Allow-Methods', 'POST,OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'authorization,content-type,x-firebase-token');
     return res.status(204).end();
+  }
+
+  if (req.headers?.origin && !allowedOrigin) {
+    return res.status(403).json({ error: 'Origin not allowed' });
   }
 
   if (req.method !== 'POST') {
@@ -58,7 +63,7 @@ export default async function handler(req: any, res: any) {
 
     const { token, title, body, data } = parsedBody || {};
 
-    if (!token || typeof token !== 'string' || token.length < 20 || token.length > 4096) {
+    if (!token || typeof token !== 'string' || token.length < 20 || token.length > 4096 || /[\s\r\n\0]/.test(token)) {
       return res.status(400).json({ error: 'Valid FCM token is required' });
     }
 
@@ -91,11 +96,11 @@ export default async function handler(req: any, res: any) {
     stringData.title = notifTitle;
     stringData.body = notifBody;
 
-    const reqOrigin =
-      typeof req.headers?.origin === 'string' && req.headers.origin.startsWith('https://')
-        ? req.headers.origin
+    const safeOrigin =
+      allowedOrigin && allowedOrigin.startsWith('https://')
+        ? allowedOrigin
         : 'https://next-nexto.vercel.app';
-    const absoluteHttpsLink = `${reqOrigin}${safeRelativeUrl}`;
+    const absoluteHttpsLink = `${safeOrigin}${safeRelativeUrl}`;
 
     const safeIcon =
       stringData.sender_avatar && stringData.sender_avatar.startsWith('https://')

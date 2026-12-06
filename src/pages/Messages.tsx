@@ -17,6 +17,7 @@ import { db } from '../lib/firebase';
 import { collection, addDoc } from 'firebase/firestore';
 import { dualWriteMessage } from '@/lib/dbHelper';
 import { safeRandomUUID } from '@/lib/utils';
+import { sanitizeExternalUrl } from '@/lib/urlSafety';
 import { supabase } from '@/lib/supabase';
 import {
   syncProfileToSupabase,
@@ -148,7 +149,9 @@ const sortContactsWhatsApp = (list: any[], unreadMap?: Record<string, number>, p
 const extractFirstUrl = (text?: string): string | null => {
   if (!text || typeof text !== 'string') return null;
   const match = text.match(/https?:\/\/[^\s<>"']+/i);
-  return match ? match[0] : null;
+  if (!match) return null;
+  const safe = sanitizeExternalUrl(match[0], { fallback: '' });
+  return safe || null;
 };
 
 const QUICK_REACTIONS = ['❤️', '😂', '😮', '😢', '👍'];
@@ -456,9 +459,9 @@ const MemoizedChatMessages = React.memo<MemoizedChatMessagesProps>(({
                             <p className="text-[10px] text-gray-500 dark:text-gray-400 font-semibold">{(msg.file_size / (1024 * 1024)).toFixed(2)} MB</p>
                           )}
                           <a
-                            href={msg.media_url}
+                            href={sanitizeExternalUrl(msg.media_url, { allowBlob: true })}
                             target="_blank"
-                            rel="noreferrer"
+                            rel="noopener noreferrer"
                             download={msg.filename || 'download'}
                             className="text-[11px] text-blue-500 hover:underline flex items-center gap-1 font-bold mt-1"
                           >
@@ -471,11 +474,13 @@ const MemoizedChatMessages = React.memo<MemoizedChatMessagesProps>(({
                 ) : null}
                 {!msg.is_view_once && msg.content && <span>{msg.content}</span>}
                 {firstUrl && (() => {
-                  let host = firstUrl;
-                  try { host = new URL(firstUrl).hostname.replace(/^www\./, ''); } catch (_) {}
+                  const safeLink = sanitizeExternalUrl(firstUrl, { fallback: '' });
+                  if (!safeLink) return null;
+                  let host = safeLink;
+                  try { host = new URL(safeLink).hostname.replace(/^www\./, ''); } catch (_) {}
                   return (
                     <a
-                      href={firstUrl}
+                      href={safeLink}
                       target="_blank"
                       rel="noopener noreferrer"
                       onClick={(e) => e.stopPropagation()}
@@ -487,7 +492,7 @@ const MemoizedChatMessages = React.memo<MemoizedChatMessagesProps>(({
                     >
                       <div className="min-w-0">
                         <p className="font-bold truncate">{host}</p>
-                        <p className="text-[10px] opacity-75 truncate">{firstUrl}</p>
+                        <p className="text-[10px] opacity-75 truncate">{safeLink}</p>
                       </div>
                       <ExternalLink size={14} className="shrink-0" />
                     </a>

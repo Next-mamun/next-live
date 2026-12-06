@@ -23,8 +23,19 @@ service cloud.firestore {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isAuthorVerifiedClaimValid(data) {
+      return !('author_verified' in data) ||
+        data.author_verified == false ||
+        (
+          exists(/databases/$(database)/documents/profiles/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.get('is_verified', false) == true
+        );
+    }
+
     function isValidProfilePayload(data) {
       return !('password' in data) &&
+        !('role' in data) &&
+        !('is_admin' in data) &&
         (!('username' in data) || data.username == null || (data.username is string && data.username.size() <= 64)) &&
         (!('display_name' in data) || data.display_name == null || (data.display_name is string && data.display_name.size() <= 120)) &&
         (!('bio' in data) || data.bio == null || (data.bio is string && data.bio.size() <= 1000)) &&
@@ -33,6 +44,7 @@ service cloud.firestore {
         (!('fcm_token' in data) || data.fcm_token == null || (data.fcm_token is string && data.fcm_token.size() <= 2048)) &&
         (!('phone_hash' in data) || data.phone_hash == null || (data.phone_hash is string && data.phone_hash.size() == 64)) &&
         (!('discoverable_by_phone' in data) || data.discoverable_by_phone is bool) &&
+        (!('auto_login_reinstall' in data) || data.auto_login_reinstall is bool) &&
         (!('members' in data) || (data.members is list && data.members.size() <= 200));
     }
 
@@ -40,6 +52,7 @@ service cloud.firestore {
       return data.user_id is string &&
         data.user_id.size() > 0 &&
         data.user_id.size() <= 128 &&
+        isAuthorVerifiedClaimValid(data) &&
         (!('content' in data) || data.content == null || (data.content is string && data.content.size() <= 10000)) &&
         (!('media_url' in data) || data.media_url == null || (data.media_url is string && data.media_url.size() <= 2048)) &&
         (!('media_type' in data) || data.media_type == null || (data.media_type is string && data.media_type.size() <= 64)) &&
@@ -100,9 +113,23 @@ service cloud.firestore {
     match /reports/{reportId} {
       allow create: if isSignedIn() &&
         isValidId(reportId) &&
+        incoming().keys().hasOnly([
+          'reporter_id',
+          'reported_entity_id',
+          'entity_type',
+          'reason',
+          'created_at',
+          'user_id',
+          'post_id',
+          'target_id'
+        ]) &&
         (!('reporter_id' in incoming()) || incoming().reporter_id == request.auth.uid) &&
         (!('user_id' in incoming()) || incoming().user_id == request.auth.uid) &&
-        (!('reason' in incoming()) || (incoming().reason is string && incoming().reason.size() <= 2000));
+        (!('reported_entity_id' in incoming()) || (incoming().reported_entity_id is string && incoming().reported_entity_id.size() <= 128)) &&
+        (!('entity_type' in incoming()) || (incoming().entity_type is string && incoming().entity_type.size() <= 64)) &&
+        incoming().reason is string &&
+        incoming().reason.size() > 0 &&
+        incoming().reason.size() <= 2000;
       allow read, update, delete: if false;
     }
 
@@ -121,14 +148,50 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(postId) && existing().user_id == request.auth.uid;
     }
 
+    function isValidLikePayload(data) {
+      return data.keys().hasOnly(['post_id', 'user_id', 'created_at']) &&
+        data.user_id is string &&
+        data.user_id.size() > 0 &&
+        data.user_id.size() <= 128 &&
+        data.post_id is string &&
+        data.post_id.size() > 0 &&
+        data.post_id.size() <= 128 &&
+        (!('created_at' in data) || (data.created_at is string && data.created_at.size() <= 64));
+    }
+
+    function isValidCommentPayload(data) {
+      return data.keys().hasOnly([
+          'post_id',
+          'user_id',
+          'content',
+          'created_at',
+          'author_name',
+          'author_username',
+          'author_avatar',
+          'author_verified'
+        ]) &&
+        data.user_id is string &&
+        data.user_id.size() > 0 &&
+        data.user_id.size() <= 128 &&
+        data.post_id is string &&
+        data.post_id.size() > 0 &&
+        data.post_id.size() <= 128 &&
+        data.content is string &&
+        data.content.size() > 0 &&
+        data.content.size() <= 2000 &&
+        isAuthorVerifiedClaimValid(data) &&
+        (!('created_at' in data) || (data.created_at is string && data.created_at.size() <= 64)) &&
+        (!('author_name' in data) || (data.author_name is string && data.author_name.size() <= 120)) &&
+        (!('author_username' in data) || (data.author_username is string && data.author_username.size() <= 64)) &&
+        (!('author_avatar' in data) || (data.author_avatar is string && data.author_avatar.size() <= 2048));
+    }
+
     match /likes/{likeId} {
       allow read: if true;
       allow create: if isSignedIn() &&
         isValidId(likeId) &&
-        incoming().user_id == request.auth.uid &&
-        incoming().post_id is string &&
-        incoming().post_id.size() > 0 &&
-        incoming().post_id.size() <= 128;
+        isValidLikePayload(incoming()) &&
+        incoming().user_id == request.auth.uid;
       allow update: if false;
       allow delete: if isSignedIn() && isValidId(likeId) && existing().user_id == request.auth.uid;
     }
@@ -137,22 +200,81 @@ service cloud.firestore {
       allow read: if true;
       allow create: if isSignedIn() &&
         isValidId(commentId) &&
-        incoming().user_id == request.auth.uid &&
-        incoming().post_id is string &&
-        incoming().post_id.size() > 0 &&
-        incoming().post_id.size() <= 128 &&
-        incoming().content is string &&
-        incoming().content.size() > 0 &&
-        incoming().content.size() <= 2000;
+        isValidCommentPayload(incoming()) &&
+        incoming().user_id == request.auth.uid;
       allow update: if isSignedIn() &&
         isValidId(commentId) &&
+        isValidCommentPayload(incoming()) &&
         existing().user_id == request.auth.uid &&
         incoming().user_id == existing().user_id &&
-        incoming().post_id == existing().post_id &&
-        incoming().content is string &&
-        incoming().content.size() > 0 &&
-        incoming().content.size() <= 2000;
+        incoming().post_id == existing().post_id;
       allow delete: if isSignedIn() && isValidId(commentId) && existing().user_id == request.auth.uid;
+    }
+
+    function isValidMessagePayload(data) {
+      return data.sender_id is string &&
+        data.sender_id.size() > 0 &&
+        data.sender_id.size() <= 128 &&
+        data.receiver_id is string &&
+        data.receiver_id.size() > 0 &&
+        data.receiver_id.size() <= 128 &&
+        (!('content' in data) || data.content == null || (data.content is string && data.content.size() <= 10000)) &&
+        (!('text' in data) || data.text == null || (data.text is string && data.text.size() <= 10000)) &&
+        (!('media_url' in data) || data.media_url == null || (data.media_url is string && data.media_url.size() <= 2048)) &&
+        (!('media_type' in data) || data.media_type == null || (data.media_type is string && data.media_type.size() <= 64)) &&
+        (!('deleted_for' in data) || (data.deleted_for is list && data.deleted_for.size() <= 200)) &&
+        (!('deleted_for_everyone' in data) || data.deleted_for_everyone is bool) &&
+        (!('is_read' in data) || data.is_read is bool) &&
+        (!('created_at' in data) || (data.created_at is string && data.created_at.size() <= 64)) &&
+        (!('updated_at' in data) || (data.updated_at is string && data.updated_at.size() <= 64));
+    }
+
+    function isValidNotificationPayload(data) {
+      return data.keys().hasOnly([
+          'user_id',
+          'sender_id',
+          'sender_name',
+          'sender_username',
+          'sender_avatar',
+          'post_id',
+          'notif_id',
+          'group_id',
+          'type',
+          'content',
+          'is_view_once',
+          'is_read',
+          'created_at'
+        ]) &&
+        data.user_id is string &&
+        data.user_id.size() > 0 &&
+        data.user_id.size() <= 128 &&
+        data.sender_id is string &&
+        data.sender_id.size() > 0 &&
+        data.sender_id.size() <= 128 &&
+        data.is_read is bool &&
+        data.type in ['like', 'comment', 'friend_request', 'friend_accept', 'message', 'live_proposal', 'mention'] &&
+        (!('sender_name' in data) || (data.sender_name is string && data.sender_name.size() <= 120)) &&
+        (!('sender_username' in data) || (data.sender_username is string && data.sender_username.size() <= 64)) &&
+        (!('sender_avatar' in data) || (data.sender_avatar is string && data.sender_avatar.size() <= 2048)) &&
+        (!('post_id' in data) || (data.post_id is string && data.post_id.size() <= 128)) &&
+        (!('notif_id' in data) || (data.notif_id is string && data.notif_id.size() <= 128)) &&
+        (!('group_id' in data) || (data.group_id is string && data.group_id.size() <= 128)) &&
+        (!('is_view_once' in data) || data.is_view_once is bool) &&
+        (!('content' in data) || data.content == null || (data.content is string && data.content.size() <= 1000)) &&
+        (!('created_at' in data) || (data.created_at is string && data.created_at.size() <= 64));
+    }
+
+    function isValidFriendshipPayload(data) {
+      return data.sender_id is string &&
+        data.sender_id.size() > 0 &&
+        data.sender_id.size() <= 128 &&
+        data.receiver_id is string &&
+        data.receiver_id.size() > 0 &&
+        data.receiver_id.size() <= 128 &&
+        data.sender_id != data.receiver_id &&
+        data.status in ['pending', 'accepted', 'blocked'] &&
+        (!('created_at' in data) || (data.created_at is string && data.created_at.size() <= 64)) &&
+        (!('updated_at' in data) || (data.updated_at is string && data.updated_at.size() <= 64));
     }
 
     match /messages/{messageId} {
@@ -163,19 +285,17 @@ service cloud.firestore {
       );
       allow create: if isSignedIn() &&
         isValidId(messageId) &&
-        incoming().sender_id == request.auth.uid &&
-        incoming().receiver_id is string &&
-        incoming().receiver_id.size() > 0 &&
-        incoming().receiver_id.size() <= 128 &&
-        (!('content' in incoming()) || incoming().content == null || (incoming().content is string && incoming().content.size() <= 10000)) &&
-        (!('text' in incoming()) || incoming().text == null || (incoming().text is string && incoming().text.size() <= 10000));
+        isValidMessagePayload(incoming()) &&
+        incoming().sender_id == request.auth.uid;
       allow update: if isSignedIn() &&
         isValidId(messageId) &&
+        isValidMessagePayload(incoming()) &&
         (
           (
             existing().sender_id == request.auth.uid &&
             incoming().sender_id == existing().sender_id &&
-            incoming().receiver_id == existing().receiver_id
+            incoming().receiver_id == existing().receiver_id &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['content', 'text', 'deleted_for', 'deleted_for_everyone', 'is_read', 'updated_at'])
           ) ||
           (
             existing().receiver_id == request.auth.uid &&
@@ -189,15 +309,12 @@ service cloud.firestore {
       allow read: if isSignedIn() && existing().user_id == request.auth.uid;
       allow create: if isSignedIn() &&
         isValidId(notificationId) &&
+        isValidNotificationPayload(incoming()) &&
         incoming().sender_id == request.auth.uid &&
-        incoming().user_id is string &&
-        incoming().user_id.size() > 0 &&
-        incoming().user_id.size() <= 128 &&
-        incoming().is_read == false &&
-        incoming().type in ['like', 'comment', 'friend_request', 'friend_accept', 'message', 'live_proposal', 'mention'] &&
-        (!('content' in incoming()) || incoming().content == null || (incoming().content is string && incoming().content.size() <= 1000));
+        incoming().is_read == false;
       allow update: if isSignedIn() &&
         isValidId(notificationId) &&
+        isValidNotificationPayload(incoming()) &&
         existing().user_id == request.auth.uid &&
         incoming().diff(existing()).affectedKeys().hasOnly(['is_read']) &&
         incoming().is_read is bool;
@@ -211,26 +328,27 @@ service cloud.firestore {
       );
       allow create: if isSignedIn() &&
         isValidId(friendshipId) &&
+        isValidFriendshipPayload(incoming()) &&
         incoming().sender_id == request.auth.uid &&
-        incoming().receiver_id is string &&
-        incoming().receiver_id.size() > 0 &&
-        incoming().receiver_id.size() <= 128 &&
-        incoming().receiver_id != request.auth.uid &&
         incoming().status in ['pending', 'blocked'];
       allow update: if isSignedIn() &&
         isValidId(friendshipId) &&
+        isValidFriendshipPayload(incoming()) &&
         (
           (
             existing().receiver_id == request.auth.uid &&
             existing().status == 'pending' &&
             incoming().status == 'accepted' &&
             incoming().sender_id == existing().sender_id &&
-            incoming().receiver_id == existing().receiver_id
+            incoming().receiver_id == existing().receiver_id &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updated_at'])
           ) ||
           (
             (existing().sender_id == request.auth.uid || existing().receiver_id == request.auth.uid) &&
             incoming().status == 'blocked' &&
-            incoming().sender_id == request.auth.uid
+            incoming().sender_id == request.auth.uid &&
+            incoming().receiver_id == (existing().sender_id == request.auth.uid ? existing().receiver_id : existing().sender_id) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'sender_id', 'receiver_id', 'updated_at'])
           )
         );
       allow delete: if isSignedIn() &&
@@ -257,6 +375,7 @@ service cloud.firestore {
       return data.user_id is string &&
         data.user_id.size() > 0 &&
         data.user_id.size() <= 128 &&
+        isAuthorVerifiedClaimValid(data) &&
         data.get('media_type', 'image') in ['image', 'video', 'text'] &&
         (!('media_url' in data) || data.media_url == null || (data.media_url is string && data.media_url.size() <= 800000)) &&
         (!('caption' in data) || data.caption == null || (data.caption is string && data.caption.size() <= 1000)) &&
@@ -310,6 +429,47 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(storyId) && existing().user_id == request.auth.uid;
     }
 
+    function isValidStoryViewPayload(data) {
+      return data.keys().hasOnly([
+          'story_id',
+          'owner_id',
+          'user_id',
+          'viewer_name',
+          'viewer_username',
+          'viewer_avatar',
+          'viewed_at',
+          'viewed_at_ms',
+          'reaction'
+        ]) &&
+        data.user_id is string &&
+        data.user_id.size() > 0 &&
+        data.user_id.size() <= 128 &&
+        data.story_id is string &&
+        data.story_id.size() > 0 &&
+        data.story_id.size() <= 128 &&
+        data.owner_id is string &&
+        data.owner_id.size() > 0 &&
+        data.owner_id.size() <= 128 &&
+        (!('viewer_name' in data) || (data.viewer_name is string && data.viewer_name.size() <= 120)) &&
+        (!('viewer_username' in data) || (data.viewer_username is string && data.viewer_username.size() <= 64)) &&
+        (!('viewer_avatar' in data) || (data.viewer_avatar is string && data.viewer_avatar.size() <= 2048)) &&
+        (!('viewed_at' in data) || (data.viewed_at is string && data.viewed_at.size() <= 64)) &&
+        (!('viewed_at_ms' in data) || data.viewed_at_ms is int) &&
+        (!('reaction' in data) || data.reaction == null || (data.reaction is string && data.reaction.size() <= 32));
+    }
+
+    function isValidDeletedPostPayload(data) {
+      return data.keys().hasOnly(['postId', 'post_id', 'user_id', 'deletedAt', 'deleted_at', 'created_at']) &&
+        data.user_id is string &&
+        data.user_id.size() > 0 &&
+        data.user_id.size() <= 128 &&
+        (!('postId' in data) || (data.postId is string && data.postId.size() <= 128)) &&
+        (!('post_id' in data) || (data.post_id is string && data.post_id.size() <= 128)) &&
+        (!('deletedAt' in data) || (data.deletedAt is string && data.deletedAt.size() <= 64)) &&
+        (!('deleted_at' in data) || (data.deleted_at is string && data.deleted_at.size() <= 64)) &&
+        (!('created_at' in data) || (data.created_at is string && data.created_at.size() <= 64));
+    }
+
     match /story_views/{viewId} {
       allow read: if isSignedIn() && (
         existing().user_id == request.auth.uid ||
@@ -317,21 +477,15 @@ service cloud.firestore {
       );
       allow create: if isSignedIn() &&
         isValidId(viewId) &&
-        incoming().user_id == request.auth.uid &&
-        incoming().story_id is string &&
-        incoming().story_id.size() > 0 &&
-        incoming().story_id.size() <= 128 &&
-        incoming().owner_id is string &&
-        incoming().owner_id.size() > 0 &&
-        incoming().owner_id.size() <= 128 &&
-        (!('reaction' in incoming()) || incoming().reaction == null || (incoming().reaction is string && incoming().reaction.size() <= 32));
+        isValidStoryViewPayload(incoming()) &&
+        incoming().user_id == request.auth.uid;
       allow update: if isSignedIn() &&
         isValidId(viewId) &&
+        isValidStoryViewPayload(incoming()) &&
         existing().user_id == request.auth.uid &&
         incoming().user_id == existing().user_id &&
         incoming().story_id == existing().story_id &&
-        incoming().owner_id == existing().owner_id &&
-        (!('reaction' in incoming()) || incoming().reaction == null || (incoming().reaction is string && incoming().reaction.size() <= 32));
+        incoming().owner_id == existing().owner_id;
       allow delete: if isSignedIn() && isValidId(viewId) && (
         existing().user_id == request.auth.uid ||
         existing().get('owner_id', '') == request.auth.uid
@@ -339,9 +493,16 @@ service cloud.firestore {
     }
 
     match /typing_status/{statusId} {
-      allow read: if isSignedIn();
+      allow read: if isSignedIn() && (
+        existing().get('sender_id', '') == request.auth.uid ||
+        existing().get('receiver_id', '') == request.auth.uid ||
+        statusId.matches('^' + request.auth.uid + '_.*') ||
+        statusId.matches('.*_' + request.auth.uid + '$')
+      );
       allow create, update: if isSignedIn() &&
         isValidId(statusId) &&
+        incoming().keys().size() <= 10 &&
+        (!('receiver_id' in incoming()) || (incoming().receiver_id is string && incoming().receiver_id.size() <= 128)) &&
         (
           incoming().get('sender_id', '') == request.auth.uid ||
           statusId.matches('^' + request.auth.uid + '_.*')
@@ -356,8 +517,10 @@ service cloud.firestore {
 
     match /deleted_posts/{postId} {
       allow read: if isSignedIn();
-      allow create: if isSignedIn() && isValidId(postId) && incoming().user_id == request.auth.uid;
-      allow update: if isSignedIn() && isValidId(postId) && existing().user_id == request.auth.uid && incoming().user_id == existing().user_id;
+      allow create, update: if isSignedIn() &&
+        isValidId(postId) &&
+        isValidDeletedPostPayload(incoming()) &&
+        incoming().user_id == request.auth.uid;
       allow delete: if isSignedIn() && isValidId(postId) && existing().user_id == request.auth.uid;
     }
   }

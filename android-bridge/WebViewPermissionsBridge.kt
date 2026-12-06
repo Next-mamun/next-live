@@ -12,6 +12,7 @@ import android.webkit.PermissionRequest
 import android.webkit.WebView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import com.next.app.security.AppIntegrityGuard
 import org.json.JSONObject
 
 /**
@@ -98,6 +99,7 @@ class WebViewPermissionsBridge(
         }
 
         activity.runOnUiThread {
+            if (!AppIntegrityGuard.isApprovedAppUrl(webView.url)) return@runOnUiThread
             pendingJsPermissionKind = "media"
             ActivityCompat.requestPermissions(
                 activity,
@@ -118,6 +120,7 @@ class WebViewPermissionsBridge(
             return
         }
         activity.runOnUiThread {
+            if (!AppIntegrityGuard.isApprovedAppUrl(webView.url)) return@runOnUiThread
             ActivityCompat.requestPermissions(
                 activity,
                 arrayOf(Manifest.permission.POST_NOTIFICATIONS),
@@ -129,6 +132,7 @@ class WebViewPermissionsBridge(
     @JavascriptInterface
     fun openAppSettings() {
         activity.runOnUiThread {
+            if (!AppIntegrityGuard.isApprovedAppUrl(webView.url)) return@runOnUiThread
             try {
                 val intent = Intent(
                     Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -216,6 +220,7 @@ class WebViewPermissionsBridge(
 
     private fun requestSingleRuntimePermission(kind: String, manifestPermission: String) {
         activity.runOnUiThread {
+            if (!AppIntegrityGuard.isApprovedAppUrl(webView.url)) return@runOnUiThread
             if (ContextCompat.checkSelfPermission(activity, manifestPermission) == PackageManager.PERMISSION_GRANTED) {
                 dispatchMediaPermissionResult(kind, granted = true, permanentlyDenied = false)
             } else {
@@ -254,8 +259,11 @@ class WebViewPermissionsBridge(
             put("granted", granted)
             put("permanentlyDenied", permanentlyDenied)
         }.toString()
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
 
         activity.runOnUiThread {
+            if (!AppIntegrityGuard.isApprovedAppUrl(webView.url)) return@runOnUiThread
             webView.evaluateJavascript(
                 "window.dispatchEvent(new CustomEvent('next_media_permission_result',{detail:$payload}));",
                 null

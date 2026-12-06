@@ -4,6 +4,8 @@ import {
   getAllowedCorsOrigin,
   getClientIp,
   isSafeSupabaseProxyPath,
+  sanitizeSupabaseProxyResponse,
+  validateAndSanitizeSupabaseProxyRequest,
   verifyFirebaseCaller,
 } from './_security.js';
 
@@ -82,6 +84,10 @@ export default async function handler(req: any, res: any) {
     return res.status(204).end();
   }
 
+  if (req.headers?.origin && !allowedOrigin) {
+    return res.status(403).json({ error: 'Origin not allowed' });
+  }
+
   const ip = getClientIp(req);
   if (!checkRateLimit(`supa-proxy:${ip}`, 200, 60_000)) {
     return res.status(429).json({ error: 'Too many requests' });
@@ -103,11 +109,21 @@ export default async function handler(req: any, res: any) {
     rawPath.startsWith('/rest/v1/user_contacts') ||
     rawPath.startsWith('/rest/v1/rpc/');
 
-  if (isMutation || isPrivateRead) {
-    const caller = await verifyFirebaseCaller(req, 'x-firebase-token');
-    if (!caller) {
-      return res.status(401).json({ error: 'Authentication required' });
-    }
+  const caller = await verifyFirebaseCaller(req, 'x-firebase-token');
+  if ((isMutation || isPrivateRead) && !caller) {
+    return res.status(401).json({ error: 'Authentication required' });
+  }
+
+  let bodyBuffer: Buffer | undefined;
+  try {
+    bodyBuffer = await readRawBody(req);
+  } catch {
+    return res.status(400).json({ error: 'Failed to read request body' });
+  }
+
+  const guard = validateAndSanitizeSupabaseProxyRequest(method, rawPath, bodyBuffer, caller?.uid || null);
+  if (!guard.allowed) {
+    return res.status(guard.status || 403).json({ error: guard.error || 'Request rejected by security policy' });
   }
 
   const baseUrl = getValidSupabaseUrl();
@@ -125,11 +141,11 @@ export default async function handler(req: any, res: any) {
   const timeoutId = setTimeout(() => controller.abort(), 15000);
 
   try {
-    const bodyBuffer = await readRawBody(req);
+    const forwardBody = guard.bodyBuffer;
     const upstreamResp = await fetch(targetUrl, {
       method,
       headers: forwardHeaders,
-      body: bodyBuffer && bodyBuffer.length > 0 ? new Uint8Array(bodyBuffer) : undefined,
+      body: forwardBody && forwardBody.length > 0 ? new Uint8Array(forwardBody) : undefined,
       signal: controller.signal,
     });
 
@@ -141,8 +157,9 @@ export default async function handler(req: any, res: any) {
     }
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
 
-    const arrayBuf = await upstreamResp.arrayBuffer();
-    return res.status(upstreamResp.status).send(Buffer.from(arrayBuf));
+    const arrayBuf = Buffer.from(await upstreamResp.arrayBuffer());
+    const safeBuf = sanitizeSupabaseProxyResponse(rawPath, arrayBuf, caller?.uid || null);
+    return res.status(upstreamResp.status).send(safeBuf);
   } catch (err: any) {
     console.error('[supabase-proxy] Upstream error:', err?.message || err);
     return res.status(502).json({

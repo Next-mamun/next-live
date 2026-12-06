@@ -18,16 +18,23 @@ webView.settings.apply {
     javaScriptEnabled = true
     domStorageEnabled = true
     mediaPlaybackRequiresUserGesture = false
-    allowFileAccess = true
-    allowContentAccess = true
+    allowFileAccess = false
+    allowContentAccess = false
+    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
 }
 ```
 
-3. Attach both `ContactsBridge` and `WebViewPermissionsBridge` in `MainActivity.kt`:
+3. Attach `AppIntegrityGuard`, `ContactsBridge`, and `WebViewPermissionsBridge` in `MainActivity.kt`:
 
 ```kotlin
+private lateinit var integrityGuard: AppIntegrityGuard
 private lateinit var contactsBridge: ContactsBridge
 private lateinit var mediaPermissionsBridge: WebViewPermissionsBridge
+
+// First check APK signature & tamper integrity BEFORE loading any page:
+integrityGuard = AppIntegrityGuard(this, allowDebugBuild = BuildConfig.DEBUG)
+if (!integrityGuard.enforceOrBlock(this, webView)) return
+integrityGuard.hardenWebView(webView)
 
 // During WebView setup:
 contactsBridge = ContactsBridge(this, webView)
@@ -44,6 +51,7 @@ webView.webChromeClient = object : WebChromeClient() {
 }
 
 // Inside your @JavascriptInterface AndroidAppBridge, expose/forward:
+// - isIntegrityVerified(): Boolean -> integrityGuard.isIntegrityVerified()
 // - hasContactPermission() / requestContactPermission() / syncContactsAsync(...) -> contactsBridge
 // - hasMicPermission() / requestMicPermission() -> mediaPermissionsBridge
 // - hasCameraPermission() / requestCameraPermission() -> mediaPermissionsBridge
@@ -60,3 +68,19 @@ override fun onRequestPermissionsResult(
     mediaPermissionsBridge.onRequestPermissionsResult(requestCode, permissions, grantResults)
 }
 ```
+
+4. Release APK Anti-Mod & Anti-Tamper Checklist (`app/build.gradle.kts` & `AndroidManifest.xml`):
+   - Set `android:usesCleartextTraffic="false"` and `android:allowBackup="false"` in `AndroidManifest.xml`.
+   - Enable R8 full obfuscation and resource shrinking in release builds:
+     ```kotlin
+     buildTypes {
+         release {
+             isMinifyEnabled = true
+             isShrinkResources = true
+             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+         }
+     }
+     ```
+   - Enable **Firebase App Check** (Play Integrity provider for Android + reCAPTCHA Enterprise for web) in Firebase Console -> App Check to enforce hardware-backed attestation on Firestore/Auth.
+   - Distribute via Google Play App Signing + Google Play Integrity API so modified/modded APKs fail signature & device attestation checks before reaching backend APIs.
+

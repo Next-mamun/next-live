@@ -3,7 +3,7 @@ export const DEFAULT_ROBOT_MODE: NextoRobotMode = '3d';
 
 export const MIN_ROBOT_BRIGHTNESS = 60;
 export const MAX_ROBOT_BRIGHTNESS = 155;
-export const DEFAULT_ROBOT_BRIGHTNESS = MAX_ROBOT_BRIGHTNESS;
+export const DEFAULT_ROBOT_BRIGHTNESS = 100;
 
 export type NextoEmoteCategory =
   | 'greetings'

@@ -15,6 +15,8 @@ export default defineConfig(({ mode }) => {
         host: '0.0.0.0',
       },
       build: {
+        sourcemap: false,
+        minify: 'esbuild',
         chunkSizeWarningLimit: 1500,
         rollupOptions: {
           output: {

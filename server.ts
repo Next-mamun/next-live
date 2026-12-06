@@ -14,7 +14,10 @@ import {
   getAllowedCorsOrigin,
   getClientIp,
   isSafeSupabaseProxyPath,
+  safeConstantTimeEqual,
   sanitizeInternalAppUrl,
+  sanitizeSupabaseProxyResponse,
+  validateAndSanitizeSupabaseProxyRequest,
   verifyFirebaseCaller,
 } from './api/_security';
 import { handleSsoAuthorizeRequest } from './api/_sso';
@@ -89,6 +92,30 @@ function isSafeCacheKey(key: unknown, prefixes: string[]): key is string {
   return prefixes.some((p) => key.startsWith(p));
 }
 
+function isCallerAllowedCacheKey(key: string, callerUid: string): boolean {
+  if (ALLOWED_PUBLIC_CACHE_PREFIXES.some((p) => key.startsWith(p))) {
+    return true;
+  }
+  if (key.startsWith('messages_cache_')) {
+    const suffix = key.slice('messages_cache_'.length);
+    return (
+      suffix.startsWith('group_') ||
+      suffix === callerUid ||
+      suffix.startsWith(`${callerUid}_`) ||
+      suffix.endsWith(`_${callerUid}`)
+    );
+  }
+  if (key.startsWith('friends_cache_')) {
+    const suffix = key.slice('friends_cache_'.length);
+    return suffix === callerUid || suffix.startsWith(`${callerUid}_`);
+  }
+  if (key.startsWith('user_cache_')) {
+    const suffix = key.slice('user_cache_'.length);
+    return suffix === callerUid || suffix.startsWith(`${callerUid}_`);
+  }
+  return false;
+}
+
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
@@ -118,6 +145,10 @@ async function startServer() {
       return res.status(204).end();
     }
 
+    if (req.headers?.origin && !allowedOrigin) {
+      return res.status(403).json({ error: 'Origin not allowed' });
+    }
+
     const ip = getClientIp(req);
     if (!checkRateLimit(`supa-proxy:${ip}`, 200, 60_000)) {
       return res.status(429).json({ error: 'Too many requests' });
@@ -139,11 +170,19 @@ async function startServer() {
       rawPath.startsWith('/rest/v1/user_contacts') ||
       rawPath.startsWith('/rest/v1/rpc/');
 
-    if (isMutation || isPrivateRead) {
-      const caller = await verifyFirebaseCaller(req, 'x-firebase-token');
-      if (!caller) {
-        return res.status(401).json({ error: 'Authentication required' });
-      }
+    const caller = await verifyFirebaseCaller(req, 'x-firebase-token');
+    if ((isMutation || isPrivateRead) && !caller) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+
+    const rawBodyBuf =
+      method !== 'GET' && method !== 'HEAD' && Buffer.isBuffer(req.body) && req.body.length > 0
+        ? req.body
+        : undefined;
+
+    const guard = validateAndSanitizeSupabaseProxyRequest(method, rawPath, rawBodyBuf, caller?.uid || null);
+    if (!guard.allowed) {
+      return res.status(guard.status || 403).json({ error: guard.error || 'Request rejected by security policy' });
     }
 
     const baseUrl = getValidSupabaseUrl().replace(/\/+$/, '');
@@ -172,11 +211,11 @@ async function startServer() {
     const timeoutId = setTimeout(() => controller.abort(), 15000);
 
     try {
-      const hasBody = method !== 'GET' && method !== 'HEAD' && Buffer.isBuffer(req.body) && req.body.length > 0;
+      const forwardBody = guard.bodyBuffer;
       const upstreamResp = await fetch(targetUrl, {
         method,
         headers: forwardHeaders,
-        body: hasBody ? new Uint8Array(req.body) : undefined,
+        body: forwardBody && forwardBody.length > 0 ? new Uint8Array(forwardBody) : undefined,
         signal: controller.signal,
       });
 
@@ -188,7 +227,8 @@ async function startServer() {
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
 
       const buf = Buffer.from(await upstreamResp.arrayBuffer());
-      return res.status(upstreamResp.status).send(buf);
+      const safeBuf = sanitizeSupabaseProxyResponse(rawPath, buf, caller?.uid || null);
+      return res.status(upstreamResp.status).send(safeBuf);
     } catch (err: any) {
       console.warn('[supabase-proxy] Upstream error:', err?.message || err);
       return res.status(502).json({ error: 'Supabase upstream unreachable' });
@@ -204,9 +244,10 @@ async function startServer() {
 
   // Public minimal health endpoint; detailed diagnostics require HEALTH_CHECK_SECRET
   app.get('/api/health', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const providedSecret = req.headers['x-health-secret'];
     const configuredSecret = process.env.HEALTH_CHECK_SECRET;
-    const isAuthorizedDetail = Boolean(configuredSecret && providedSecret === configuredSecret);
+    const isAuthorizedDetail = safeConstantTimeEqual(providedSecret, configuredSecret);
 
     if (!isAuthorizedDetail) {
       return res.status(200).json({
@@ -266,8 +307,13 @@ async function startServer() {
     });
   });
 
-  // Server-side Gemini AI Endpoints (Authenticated + Rate Limited + Bounded)
+  // Server-side Gemini AI Endpoints (Origin Checked + Authenticated + Rate Limited + Bounded)
   app.post('/api/ai/enhance-post', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const allowedOrigin = getAllowedCorsOrigin(req);
+    if (req.headers?.origin && !allowedOrigin) {
+      return res.status(403).json({ error: 'Origin not allowed' });
+    }
     const caller = await verifyFirebaseCaller(req);
     if (!caller) {
       return res.status(401).json({ error: 'Authentication required' });
@@ -303,6 +349,11 @@ async function startServer() {
   });
 
   app.post('/api/ai/generate-bio', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const allowedOrigin = getAllowedCorsOrigin(req);
+    if (req.headers?.origin && !allowedOrigin) {
+      return res.status(403).json({ error: 'Origin not allowed' });
+    }
     const caller = await verifyFirebaseCaller(req);
     if (!caller) {
       return res.status(401).json({ error: 'Authentication required' });
@@ -336,6 +387,12 @@ async function startServer() {
 
   // Server-side Upstash Redis Cache Proxy (requires env vars; mutations require verified Firebase auth)
   app.post('/api/cache', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const allowedOrigin = getAllowedCorsOrigin(req);
+    if (req.headers?.origin && !allowedOrigin) {
+      return res.status(403).json({ error: 'Origin not allowed' });
+    }
+
     const ip = getClientIp(req);
     if (!checkRateLimit(`cache:${ip}`, 120, 60_000)) {
       return res.status(429).json({ error: 'Too many cache requests' });
@@ -353,22 +410,22 @@ async function startServer() {
           const result = await redis.get(key);
           return res.json({ result });
         }
-        const caller = await verifyFirebaseCaller(req);
-        if (!caller || !isSafeCacheKey(key, ALLOWED_AUTH_CACHE_PREFIXES)) {
+        const caller = await verifyFirebaseCaller(req, 'x-firebase-token');
+        if (!caller || !isSafeCacheKey(key, ALLOWED_AUTH_CACHE_PREFIXES) || !isCallerAllowedCacheKey(key, caller.uid)) {
           return res.status(403).json({ error: 'Access denied for cache key' });
         }
         const result = await redis.get(key);
         return res.json({ result });
       }
 
-      const caller = await verifyFirebaseCaller(req);
+      const caller = await verifyFirebaseCaller(req, 'x-firebase-token');
       if (!caller) {
         return res.status(401).json({ error: 'Authentication required' });
       }
 
       if (action === 'set' || action === 'setex') {
-        if (!isSafeCacheKey(key, ALLOWED_AUTH_CACHE_PREFIXES)) {
-          return res.status(403).json({ error: 'Invalid cache key' });
+        if (!isSafeCacheKey(key, ALLOWED_AUTH_CACHE_PREFIXES) || !isCallerAllowedCacheKey(key, caller.uid)) {
+          return res.status(403).json({ error: 'Invalid or unauthorized cache key' });
         }
         const serializedSize = JSON.stringify(value ?? null).length;
         if (serializedSize > 512 * 1024) {
@@ -381,7 +438,12 @@ async function startServer() {
 
       if (action === 'del') {
         const rawList = Array.isArray(keys) ? keys.slice(0, 20) : typeof key === 'string' ? [key] : [];
-        const targetKeys = rawList.filter((k) => isSafeCacheKey(k, ALLOWED_AUTH_CACHE_PREFIXES));
+        const targetKeys = rawList.filter(
+          (k) => isSafeCacheKey(k, ALLOWED_AUTH_CACHE_PREFIXES) && isCallerAllowedCacheKey(k, caller.uid)
+        );
+        if (rawList.length > 0 && targetKeys.length === 0) {
+          return res.status(403).json({ error: 'Unauthorized cache key deletion' });
+        }
         if (targetKeys.length > 0) {
           await redis.del(...targetKeys);
         }
@@ -389,6 +451,9 @@ async function startServer() {
       }
 
       if (action === 'invalidate-posts') {
+        if (!checkRateLimit(`cache-inval:${caller.uid}`, 6, 60_000)) {
+          return res.status(429).json({ error: 'Too many invalidation requests' });
+        }
         const matched = await redis.keys('posts_cache_*');
         if (matched.length > 0) {
           await redis.del(...matched);
@@ -404,7 +469,13 @@ async function startServer() {
   });
 
   app.post('/api/send-notification', async (req, res) => {
-    const caller = await verifyFirebaseCaller(req);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const allowedOrigin = getAllowedCorsOrigin(req);
+    if (req.headers?.origin && !allowedOrigin) {
+      return res.status(403).json({ error: 'Origin not allowed' });
+    }
+
+    const caller = await verifyFirebaseCaller(req, 'x-firebase-token');
     if (!caller) {
       return res.status(401).json({ error: 'Authentication required' });
     }
@@ -413,9 +484,9 @@ async function startServer() {
       return res.status(429).json({ error: 'Too many notification requests' });
     }
 
-    const { token, title, body, data, userId } = req.body || {};
+    const { token, title, body, data } = req.body || {};
 
-    if (!token || typeof token !== 'string' || token.length < 20 || token.length > 4096) {
+    if (!token || typeof token !== 'string' || token.length < 20 || token.length > 4096 || /[\s\r\n\0]/.test(token)) {
       return res.status(400).json({ error: 'Valid FCM token is required' });
     }
 
@@ -449,11 +520,11 @@ async function startServer() {
       stringData.title = notifTitle;
       stringData.body = notifBody;
 
-      const reqOrigin =
-        typeof req.headers.origin === 'string' && req.headers.origin.startsWith('https://')
-          ? req.headers.origin
+      const safeOrigin =
+        allowedOrigin && allowedOrigin.startsWith('https://')
+          ? allowedOrigin
           : 'https://next-nexto.vercel.app';
-      const absoluteHttpsLink = `${reqOrigin}${safeRelativeUrl}`;
+      const absoluteHttpsLink = `${safeOrigin}${safeRelativeUrl}`;
 
       const safeIcon =
         stringData.sender_avatar && stringData.sender_avatar.startsWith('https://')
@@ -515,22 +586,16 @@ async function startServer() {
 
         try {
           const firestore = getAdminFirestore();
-          if (userId) {
-            firestore.collection('profiles').doc(userId).update({
-              fcm_token: FieldValue.delete(),
-            }).catch(() => {});
-          } else {
-            firestore
-              .collection('profiles')
-              .where('fcm_token', '==', token)
-              .get()
-              .then((snap) => {
-                snap.forEach((d) => {
-                  d.ref.update({ fcm_token: FieldValue.delete() }).catch(() => {});
-                });
-              })
-              .catch(() => {});
-          }
+          firestore
+            .collection('profiles')
+            .where('fcm_token', '==', token)
+            .get()
+            .then((snap) => {
+              snap.forEach((d) => {
+                d.ref.update({ fcm_token: FieldValue.delete() }).catch(() => {});
+              });
+            })
+            .catch(() => {});
         } catch {}
 
         return res.json({ success: false, notRegistered: true, message: 'FCM token not registered or expired' });
@@ -671,6 +736,13 @@ self.addEventListener('notificationclick', function(event) {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
+
+  app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    const status = typeof err?.status === 'number' ? err.status : 500;
+    const message = status === 400 ? 'Bad request payload' : 'Internal server error';
+    if (res.headersSent) return;
+    res.status(status).json({ error: message });
+  });
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running on http://localhost:${PORT}`);

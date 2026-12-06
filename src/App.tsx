@@ -1121,12 +1121,13 @@ const App: React.FC = () => {
   };
 
   const [robotBrightness, setRobotBrightnessState] = useState(() => {
-    const versionKey = 'next_media_robot_brightness_v2';
+    const versionKey = 'next_media_robot_brightness_v3';
     const migrated = safeLocalGet(versionKey);
     const saved = safeLocalGet('next_media_robot_brightness');
     if (!migrated) {
       safeLocalSet(versionKey, '1');
-      if (!saved || saved === '100') {
+      if (!saved || saved === '155') {
+        safeLocalSet('next_media_robot_brightness', String(DEFAULT_ROBOT_BRIGHTNESS));
         return DEFAULT_ROBOT_BRIGHTNESS;
       }
     }
@@ -1140,7 +1141,7 @@ const App: React.FC = () => {
     const clamped = Math.min(MAX_ROBOT_BRIGHTNESS, Math.max(MIN_ROBOT_BRIGHTNESS, brightness));
     setRobotBrightnessState(clamped);
     safeLocalSet('next_media_robot_brightness', String(clamped));
-    safeLocalSet('next_media_robot_brightness_v2', '1');
+    safeLocalSet('next_media_robot_brightness_v3', '1');
   };
 
   const [robotEmote, setRobotEmoteState] = useState<AnyNextoEmoteId>(() => {

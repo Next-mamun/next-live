@@ -182,6 +182,9 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
+    IF auth.role() <> 'service_role' AND auth.uid() IS NOT NULL AND (auth.uid())::text <> uid THEN
+        RAISE EXCEPTION 'Forbidden';
+    END IF;
     IF uid IS NULL OR length(trim(uid)) = 0 OR length(uid) > 128 THEN
         RAISE EXCEPTION 'Invalid uid';
     END IF;
@@ -204,6 +207,9 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
+    IF auth.role() <> 'service_role' AND auth.uid() IS NOT NULL AND (auth.uid())::text <> uid THEN
+        RAISE EXCEPTION 'Forbidden';
+    END IF;
     IF uid IS NULL OR length(trim(uid)) = 0 OR length(uid) > 128 THEN
         RAISE EXCEPTION 'Invalid uid';
     END IF;
@@ -380,6 +386,9 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
+    IF auth.role() <> 'service_role' AND auth.uid() IS NOT NULL AND (auth.uid())::text <> p_user_id THEN
+        RAISE EXCEPTION 'Forbidden';
+    END IF;
     IF p_user_id IS NULL OR length(trim(p_user_id)) = 0 OR length(p_user_id) > 128 THEN
         RAISE EXCEPTION 'Invalid user id';
     END IF;
@@ -421,6 +430,9 @@ AS $$
 DECLARE
     affected_count INTEGER := 0;
 BEGIN
+    IF auth.role() <> 'service_role' AND auth.uid() IS NOT NULL AND (auth.uid())::text <> p_user_id THEN
+        RAISE EXCEPTION 'Forbidden';
+    END IF;
     IF p_user_id IS NULL OR length(trim(p_user_id)) = 0 OR length(p_user_id) > 128 THEN
         RAISE EXCEPTION 'Invalid user id';
     END IF;
@@ -461,6 +473,9 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
+    IF auth.role() <> 'service_role' AND auth.uid() IS NOT NULL AND (auth.uid())::text <> p_user_id THEN
+        RAISE EXCEPTION 'Forbidden';
+    END IF;
     IF p_user_id IS NULL OR length(trim(p_user_id)) = 0 OR length(p_user_id) > 128 THEN
         RAISE EXCEPTION 'Invalid user id';
     END IF;
@@ -474,8 +489,33 @@ REVOKE ALL ON FUNCTION public.match_contact_friends(TEXT, TEXT[]) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.upsert_user_contacts(TEXT, JSONB) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.delete_user_contacts(TEXT) FROM PUBLIC;
 
-GRANT EXECUTE ON FUNCTION public.match_contact_friends(TEXT, TEXT[]) TO anon, authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.upsert_user_contacts(TEXT, JSONB) TO anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.match_contact_friends(TEXT, TEXT[]) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.upsert_user_contacts(TEXT, JSONB) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.delete_user_contacts(TEXT) TO service_role;
+
+-- 9. ANTI-FORGERY TRIGGER: Prevent non-service-role clients from ever setting or elevating is_verified
+CREATE OR REPLACE FUNCTION public.protect_profile_verified_badge()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+    IF auth.role() <> 'service_role' THEN
+        IF TG_OP = 'INSERT' THEN
+            NEW.is_verified := FALSE;
+        ELSIF TG_OP = 'UPDATE' THEN
+            NEW.is_verified := COALESCE(OLD.is_verified, FALSE);
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_protect_profile_verified_badge ON public.profiles;
+CREATE TRIGGER trg_protect_profile_verified_badge
+    BEFORE INSERT OR UPDATE ON public.profiles
+    FOR EACH ROW
+    EXECUTE FUNCTION public.protect_profile_verified_badge();
 
 

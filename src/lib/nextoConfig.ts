@@ -2,7 +2,7 @@ import { safeLocalGet, safeLocalSet } from './safeStorage';
 
 export * from './nextoEmotes';
 
-export const NEXTO_POSTER_CACHE_KEY = 'nexto_3d_poster_v1';
+export const NEXTO_POSTER_CACHE_KEY = 'nexto_3d_poster_v3';
 
 // Shared GLB binary cache so the 3D model fetches lazily only when requested
 let glbArrayBufferPromise: Promise<ArrayBuffer> | null = null;

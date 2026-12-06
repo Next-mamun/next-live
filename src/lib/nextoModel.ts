@@ -68,29 +68,31 @@ export function setupNextoLightingAndEnv(
 
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.NeutralToneMapping;
-  renderer.toneMappingExposure = 0.72 + 0.42 * b;
+  renderer.toneMappingExposure = 0.38 + 0.62 * b;
 
   const pmremGenerator = new THREE.PMREMGenerator(renderer);
   const roomEnv = new RoomEnvironment();
   const envRenderTarget = pmremGenerator.fromScene(roomEnv, 0.04);
   scene.environment = envRenderTarget.texture;
-  scene.environmentIntensity = 0.14 + 0.16 * b;
+  scene.environmentIntensity = 0.12 + 0.20 * b;
   roomEnv.dispose();
   pmremGenerator.dispose();
 
-  const hemiLight = new THREE.HemisphereLight(0xf0f8ff, 0x3b82f6, 0.44 + 0.36 * b);
+  const hemiLight = new THREE.HemisphereLight(0xffffff, 0x1e40af, 0.28 + 0.34 * b);
   scene.add(hemiLight);
 
-  const keyLight = new THREE.DirectionalLight(0xffffff, 0.56 + 0.52 * b);
+  const keyLight = new THREE.DirectionalLight(0xffffff, 0.45 + 0.55 * b);
   keyLight.position.set(2.4, 3.8, 3.4);
   scene.add(keyLight);
 
-  const rimLight = new THREE.DirectionalLight(0x60c8ff, 0.28 + 0.26 * b);
+  const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.14 + 0.22 * b);
   rimLight.position.set(-3.0, 2.2, -2.6);
   scene.add(rimLight);
 
   return { envRenderTarget, hemiLight, keyLight, rimLight };
 }
+
+const FALLBACK_NEXTO_BLUE = new THREE.Color(0x1f8cd8);
 
 export function applyNextoBrightness(
   renderer: THREE.WebGLRenderer,
@@ -100,21 +102,25 @@ export function applyNextoBrightness(
   brightness: number
 ): void {
   const b = THREE.MathUtils.clamp(brightness, MIN_ROBOT_BRIGHTNESS, MAX_ROBOT_BRIGHTNESS) / 100;
-  renderer.toneMappingExposure = 0.72 + 0.42 * b;
-  scene.environmentIntensity = 0.14 + 0.16 * b;
-  rig.hemiLight.intensity = 0.44 + 0.36 * b;
-  rig.keyLight.intensity = 0.56 + 0.52 * b;
-  rig.rimLight.intensity = 0.28 + 0.26 * b;
+  renderer.toneMappingExposure = 0.38 + 0.62 * b;
+  scene.environmentIntensity = 0.12 + 0.20 * b;
+  rig.hemiLight.intensity = 0.28 + 0.34 * b;
+  rig.keyLight.intensity = 0.45 + 0.55 * b;
+  rig.rimLight.intensity = 0.14 + 0.22 * b;
 
   if (root) {
-    const colorScale = THREE.MathUtils.clamp(0.70 + 0.28 * b, 0.72, 1.15);
+    const colorScale = THREE.MathUtils.clamp(0.45 + 0.55 * b, 0.72, 1.25);
     root.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
       for (const rawMat of mats) {
         if (!rawMat || !(rawMat instanceof THREE.MeshStandardMaterial)) continue;
         if (rawMat.name === 'Blue_Gloss') {
-          rawMat.color.setRGB(0.92 * colorScale, 0.97 * colorScale, Math.min(1.08, 1.02 * colorScale));
+          if (rawMat.map) {
+            rawMat.color.setRGB(colorScale, colorScale, colorScale);
+          } else {
+            rawMat.color.copy(FALLBACK_NEXTO_BLUE).multiplyScalar(colorScale);
+          }
         }
       }
     });
@@ -123,7 +129,7 @@ export function applyNextoBrightness(
 
 export function tuneNextoMaterials(root: THREE.Object3D, brightness = DEFAULT_ROBOT_BRIGHTNESS): void {
   const b = THREE.MathUtils.clamp(brightness, MIN_ROBOT_BRIGHTNESS, MAX_ROBOT_BRIGHTNESS) / 100;
-  const colorScale = THREE.MathUtils.clamp(0.70 + 0.28 * b, 0.72, 1.15);
+  const colorScale = THREE.MathUtils.clamp(0.45 + 0.55 * b, 0.72, 1.25);
 
   root.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
@@ -132,13 +138,29 @@ export function tuneNextoMaterials(root: THREE.Object3D, brightness = DEFAULT_RO
       if (!rawMat || !(rawMat instanceof THREE.MeshStandardMaterial)) continue;
 
       if (rawMat.name === 'Blue_Gloss') {
-        rawMat.color.setRGB(0.92 * colorScale, 0.97 * colorScale, Math.min(1.08, 1.02 * colorScale));
-        rawMat.roughness = 0.28;
-        rawMat.envMapIntensity = 0.28;
-        if ('clearcoat' in rawMat) {
-          (rawMat as THREE.MeshPhysicalMaterial).clearcoat = 0.26;
-          (rawMat as THREE.MeshPhysicalMaterial).clearcoatRoughness = 0.14;
+        if (rawMat.map) {
+          rawMat.color.setRGB(colorScale, colorScale, colorScale);
+        } else {
+          rawMat.color.copy(FALLBACK_NEXTO_BLUE).multiplyScalar(colorScale);
         }
+        rawMat.roughness = 0.28;
+        rawMat.envMapIntensity = 0.35;
+        if ('clearcoat' in rawMat) {
+          (rawMat as THREE.MeshPhysicalMaterial).clearcoat = 0.6;
+          (rawMat as THREE.MeshPhysicalMaterial).clearcoatRoughness = 0.08;
+        }
+      } else if (rawMat.name === 'Cheek_Pink') {
+        if (!rawMat.map) {
+          rawMat.color.set(0xff7ea8);
+        }
+        rawMat.envMapIntensity = 0.24;
+        rawMat.roughness = Math.max(rawMat.roughness, 0.28);
+      } else if (rawMat.name === 'Mouth') {
+        if (!rawMat.map) {
+          rawMat.color.set(0xd21c2c);
+        }
+        rawMat.envMapIntensity = 0.24;
+        rawMat.roughness = Math.max(rawMat.roughness, 0.28);
       } else if (rawMat.name === 'Eye_Black') {
         rawMat.envMapIntensity = 0.65;
       } else if (rawMat.name === 'Screen_Next') {

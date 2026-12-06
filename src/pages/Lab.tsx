@@ -5,6 +5,7 @@ import {
   Maximize2, Minimize2, Sparkles, X, Check
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { sanitizeExternalUrl } from '@/lib/urlSafety';
 import {
   createSafeVideoRecorder,
   getMediaPermissionErrorMessage,
@@ -883,7 +884,7 @@ const Lab: React.FC = () => {
                   </button>
 
                   <a
-                    href={capturedPhoto || recordedVideoUrl || '#'}
+                    href={sanitizeExternalUrl(capturedPhoto || recordedVideoUrl, { allowBlob: true, allowDataImage: true })}
                     download={capturedPhoto ? `next_photo_${Date.now()}.jpg` : `next_video_${Date.now()}.${recordedVideoExt}`}
                     className="flex-1 flex items-center justify-center gap-2 py-3.5 px-5 bg-[#1877F2] hover:bg-blue-600 text-white rounded-2xl text-xs font-bold transition-all shadow-lg active:scale-95"
                   >

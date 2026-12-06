@@ -94,9 +94,9 @@ self.addEventListener('activate', (event) => {
   })());
 });
 
-// Never cache version.json or API routes in the service worker
+// Never cache version.json, Firebase Auth handlers, or API routes in the service worker
 registerRoute(
-  ({ url }) => url.pathname === '/version.json' || url.pathname.startsWith('/api/'),
+  ({ url }) => url.pathname === '/version.json' || url.pathname.startsWith('/api/') || url.pathname.startsWith('/__/auth/'),
   new NetworkOnly()
 );
 
@@ -207,8 +207,13 @@ try {
     console.log('[sw.ts] Received background message ', payload);
     
     // Module 2: Silent FCM Push Purge
-    if (payload.data && payload.data.action === 'DELETE_POST' && payload.data.postId) {
-      console.log('[sw.ts] Silent push purge for post:', payload.data.postId);
+    if (
+      payload.data &&
+      payload.data.action === 'DELETE_POST' &&
+      typeof payload.data.postId === 'string' &&
+      payload.data.postId.length > 0 &&
+      payload.data.postId.length <= 128
+    ) {
       const targetId = payload.data.postId;
       try {
         const req = indexedDB.open('NextAppDB');
@@ -263,11 +268,11 @@ self.addEventListener('notificationclick', (event: any) => {
   
   if (data) {
     if (data.type === 'message' && data.sender_id) {
-      urlToOpen = `/messages?user=${encodeURIComponent(data.sender_id)}`;
+      urlToOpen = `/messages?user=${encodeURIComponent(String(data.sender_id))}`;
     } else if (data.url) {
       urlToOpen = data.url;
     } else if (data.post_id) {
-      urlToOpen = `/post/${data.post_id}`;
+      urlToOpen = `/post/${encodeURIComponent(String(data.post_id))}`;
     } else if (data.type === 'friend_request' || data.type === 'friend_accept') {
       urlToOpen = '/friends';
     }
