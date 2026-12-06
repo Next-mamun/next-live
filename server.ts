@@ -123,8 +123,8 @@ async function startServer() {
 
   ensureFirebaseAdmin();
 
-  app.use((_req, res, next) => {
-    applySecurityHeaders(res);
+  app.use((req, res, next) => {
+    applySecurityHeaders(res, req);
     next();
   });
 

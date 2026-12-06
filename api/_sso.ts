@@ -268,7 +268,7 @@ export function verifyNextSsoJwt(
 }
 
 export async function handleSsoAuthorizeRequest(req: any, res: any) {
-  applySecurityHeaders(res);
+  applySecurityHeaders(res, req);
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
 
   const allowedOrigin = getAllowedCorsOrigin(req);

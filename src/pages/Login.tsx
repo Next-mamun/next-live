@@ -114,8 +114,17 @@ const Login: React.FC = () => {
       if (!isInIframe && (error.code === 'auth/popup-blocked' || error.code === 'auth/popup-closed-by-user')) {
         const provider = new GoogleAuthProvider();
         await signInWithRedirect(auth, provider);
-      } else if (isInIframe && error.code === 'auth/popup-blocked') {
-        setError('Popup was blocked inside this embedded view. Please allow popups or sign in with your account details.');
+      } else if (
+        isInIframe &&
+        (error.code === 'auth/popup-blocked' || error.code === 'auth/operation-not-supported-in-this-environment')
+      ) {
+        try {
+          window.top?.postMessage(
+            { type: 'NEXT_IFRAME_AUTH_HANDOFF', provider: 'google', mode: 'login' },
+            window.location.origin
+          );
+        } catch {}
+        setError('Popup was blocked inside this frame. Continue using the Google Sign In button at the top bar or log in with your username/password.');
       } else if (isInIframe && error.code === 'auth/popup-closed-by-user') {
         setError('Google sign-in popup was closed before completing.');
       } else {
@@ -356,14 +365,25 @@ const Login: React.FC = () => {
           </button>
 
           <div className="pt-2">
-            <button
-              type="button"
-              onClick={() => navigate('/')}
-              className="w-full text-center text-sm font-bold text-gray-400 hover:text-white py-2 transition-colors flex items-center justify-center gap-1.5"
-            >
-              <span>Explore Next as Guest</span>
-              <span className="text-[#1877F2]">→</span>
-            </button>
+            {isNextoSsoFlow && typeof window !== 'undefined' && window.self !== window.top ? (
+              <button
+                type="button"
+                onClick={() => window.location.replace('https://nexto-done.vercel.app')}
+                className="w-full text-center text-sm font-bold text-gray-400 hover:text-white py-2 transition-colors flex items-center justify-center gap-1.5"
+              >
+                <span>Back to Nexto AI</span>
+                <span className="text-[#1877F2]">→</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => navigate('/')}
+                className="w-full text-center text-sm font-bold text-gray-400 hover:text-white py-2 transition-colors flex items-center justify-center gap-1.5"
+              >
+                <span>Explore Next as Guest</span>
+                <span className="text-[#1877F2]">→</span>
+              </button>
+            )}
           </div>
         </form>
       </div>

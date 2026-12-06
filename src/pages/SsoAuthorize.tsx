@@ -253,6 +253,15 @@ const SsoAuthorize: React.FC = () => {
     sendToLogin();
   };
 
+  const handleCancelReturn = () => {
+    const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
+    if (isInIframe && redirectCheck.valid) {
+      window.location.replace(redirectCheck.url.origin);
+      return;
+    }
+    navigate('/', { replace: true });
+  };
+
   const targetHostLabel =
     redirectCheck.valid ? redirectCheck.url.host : 'Nexto AI';
 
@@ -301,10 +310,12 @@ const SsoAuthorize: React.FC = () => {
               )}
               <button
                 type="button"
-                onClick={() => navigate('/', { replace: true })}
+                onClick={handleCancelReturn}
                 className="w-full py-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-white font-bold text-sm transition-colors"
               >
-                Back to Next
+                {typeof window !== 'undefined' && window.self !== window.top && redirectCheck.valid
+                  ? 'Back to Nexto AI'
+                  : 'Back to Next'}
               </button>
             </div>
           </div>
@@ -370,7 +381,7 @@ const SsoAuthorize: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => navigate('/', { replace: true })}
+                onClick={handleCancelReturn}
                 className="text-xs font-bold text-gray-400 hover:text-white"
               >
                 Cancel

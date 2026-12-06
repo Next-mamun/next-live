@@ -30,6 +30,17 @@ function isApprovedHost(hostname: string): boolean {
   return false;
 }
 
+function isApprovedAncestorOrigin(origin: string): boolean {
+  try {
+    const parsed = new URL(origin);
+    if (TRUSTED_FRAME_PARENTS.includes(parsed.origin.toLowerCase())) return true;
+    if (isApprovedHost(parsed.hostname)) return true;
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 function isTrustedParentOrigin(): boolean {
   if (typeof window === 'undefined') return true;
   if (window.self === window.top) return true;
@@ -38,17 +49,41 @@ function isTrustedParentOrigin(): boolean {
   const host = window.location.hostname.toLowerCase();
   if (host !== 'next-nexto.vercel.app') return true;
 
-  // SSO routes intentionally support Nexto AI iframe embedding
+  // Verify full Chromium ancestor chain when available (handles A -> B -> A Nexto iframe nesting)
+  try {
+    const ancestors = (window.location as any).ancestorOrigins;
+    if (ancestors && typeof ancestors.length === 'number' && ancestors.length > 0) {
+      let allApproved = true;
+      for (let i = 0; i < ancestors.length; i++) {
+        if (!isApprovedAncestorOrigin(String(ancestors[i] || ''))) {
+          allApproved = false;
+          break;
+        }
+      }
+      if (allApproved) return true;
+    }
+  } catch {
+    // Fallback to path and referrer checks below
+  }
+
+  // SSO and SSO-initiated login/register routes intentionally support Nexto AI iframe embedding
   const path = window.location.pathname.toLowerCase();
-  if (path.startsWith('/sso') || path.startsWith('/authorize') || path.startsWith('/oauth')) {
+  const search = window.location.search.toLowerCase();
+  if (
+    path.startsWith('/sso') ||
+    path.startsWith('/authorize') ||
+    path.startsWith('/oauth') ||
+    path.startsWith('/auth') ||
+    ((path === '/login' || path === '/register') &&
+      (search.includes('sso_reauth=1') || search.includes('returnurl=%2fsso') || search.includes('returnurl=%2fauthorize')))
+  ) {
     return true;
   }
 
   try {
     const ref = document.referrer;
-    if (ref) {
-      const refOrigin = new URL(ref).origin.toLowerCase();
-      if (TRUSTED_FRAME_PARENTS.includes(refOrigin)) return true;
+    if (ref && isApprovedAncestorOrigin(ref)) {
+      return true;
     }
   } catch {
     return false;

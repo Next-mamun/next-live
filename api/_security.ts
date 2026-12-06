@@ -697,11 +697,21 @@ export function getAllowedCorsOrigin(req: any): string | null {
   return null;
 }
 
-export function buildContentSecurityPolicy(): string {
-  const frameAncestors =
-    process.env.VERCEL === '1'
-      ? "frame-ancestors 'self'"
-      : "frame-ancestors 'self' https://aistudio.google.com";
+function isEmbeddableAuthRequest(req?: any): boolean {
+  const rawUrl = String(req?.originalUrl || req?.url || '').split('?')[0].toLowerCase();
+  if (!rawUrl) return false;
+  return /^\/(?:sso|authorize|oauth|auth|login|register)(?:\/|$)|^\/api\/(?:sso|auth)\/authorize(?:\/|$)/.test(
+    rawUrl
+  );
+}
+
+export function buildContentSecurityPolicy(req?: any): string {
+  const embeddableAuth = isEmbeddableAuthRequest(req);
+  const frameAncestors = embeddableAuth
+    ? "frame-ancestors 'self' https://next-nexto.vercel.app https://nexto-done.vercel.app https://aistudio.google.com"
+    : process.env.VERCEL === '1'
+    ? "frame-ancestors 'self'"
+    : "frame-ancestors 'self' https://aistudio.google.com";
 
   return [
     "default-src 'self'",
@@ -720,7 +730,8 @@ export function buildContentSecurityPolicy(): string {
   ].join('; ');
 }
 
-export function applySecurityHeaders(res: any): void {
+export function applySecurityHeaders(res: any, req?: any): void {
+  const embeddableAuth = isEmbeddableAuthRequest(req);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader(
@@ -729,8 +740,8 @@ export function applySecurityHeaders(res: any): void {
   );
   res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
   res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
-  if (process.env.VERCEL === '1') {
+  if (process.env.VERCEL === '1' && !embeddableAuth) {
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   }
-  res.setHeader('Content-Security-Policy', buildContentSecurityPolicy());
+  res.setHeader('Content-Security-Policy', buildContentSecurityPolicy(req));
 }

@@ -1,14 +1,17 @@
-import React, { useState, useRef, Suspense, lazy } from 'react';
+import React, { useState, useRef, Suspense, lazy, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Maximize2, Minimize2, RefreshCw, Loader2 } from 'lucide-react';
-import { useTheme } from '@/contexts/AuthContext';
+import { X, Maximize2, Minimize2, RefreshCw, Loader2, LogIn } from 'lucide-react';
+import { useAuth, useTheme } from '@/contexts/AuthContext';
 import Draggable from 'react-draggable';
 import NextoRobotStatic, { NextoRobot2DSvg } from './NextoRobotStatic';
 import { useNextoIframeSsoBridge } from '@/hooks/useNextoIframeSsoBridge';
+import { performTopLevelGoogleAuth } from '@/lib/topLevelGoogleAuth';
+import { toast } from 'sonner';
 
 const NextoRobot3D = lazy(() => import('./NextoRobot3D'));
 
 const NextoRobot: React.FC = () => {
+  const { currentUser, setCurrentUser } = useAuth();
   const {
     robotMode,
     robotSize,
@@ -23,15 +26,35 @@ const NextoRobot: React.FC = () => {
   const [isDragging, setIsDragging] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [hasOpenedOnce, setHasOpenedOnce] = useState(false);
+  const [googleSigningIn, setGoogleSigningIn] = useState(false);
   const [lookTarget, setLookTarget] = useState<{ x: number; y: number } | null>(null);
   const nodeRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const dragStartPos = useRef({ x: 0, y: 0 });
 
   const targetUrl = 'https://nexto-done.vercel.app';
+
+  const handleTopGoogleAuth = useCallback(async () => {
+    if (googleSigningIn) return;
+    setGoogleSigningIn(true);
+    try {
+      const res = await performTopLevelGoogleAuth(setCurrentUser);
+      if (res.error) {
+        toast.error(res.error);
+      } else if (res.user) {
+        toast.success(`Signed in as ${res.user.display_name || res.user.username}`);
+      }
+    } finally {
+      setGoogleSigningIn(false);
+    }
+  }, [googleSigningIn, setCurrentUser]);
+
   const { resetReadyState } = useNextoIframeSsoBridge({
     iframeRef,
     enabled: showWindow,
+    onGoogleHandoff: () => {
+      handleTopGoogleAuth().catch(() => {});
+    },
   });
 
   const handleRobotClick = () => {
@@ -39,6 +62,15 @@ const NextoRobot: React.FC = () => {
     if (!hasOpenedOnce) {
       setHasOpenedOnce(true);
     }
+  };
+
+  const handleOpenTopAuth = (mode: 'login' | 'register') => {
+    const returnTarget = encodeURIComponent(
+      `${window.location.pathname}${window.location.search}` || '/'
+    );
+    setShowWindow(false);
+    setIsFullScreen(false);
+    window.location.assign(`/${mode}?returnUrl=${returnTarget}`);
   };
 
   return (
@@ -129,7 +161,18 @@ const NextoRobot: React.FC = () => {
                   <NextoRobotStatic size={22} />
                   <span className="text-xs font-bold text-gray-500 dark:text-gray-300 uppercase tracking-widest">Nexto</span>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5">
+                  {!currentUser && (
+                    <button
+                      type="button"
+                      onClick={handleTopGoogleAuth}
+                      disabled={googleSigningIn}
+                      className="px-2.5 py-1.5 rounded-lg bg-[#1877F2] hover:bg-blue-600 text-white text-xs font-bold flex items-center gap-1.5 transition-colors disabled:opacity-60"
+                    >
+                      <LogIn size={14} />
+                      <span>{googleSigningIn ? 'Signing in...' : 'Google Sign In'}</span>
+                    </button>
+                  )}
                   <button
                     onClick={() => {
                       setIsLoading(true);
@@ -161,6 +204,30 @@ const NextoRobot: React.FC = () => {
                   </button>
                 </div>
               </div>
+
+              {!currentUser && (
+                <div className="bg-blue-50 dark:bg-blue-950/40 border-b border-blue-100 dark:border-blue-900/60 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-blue-900 dark:text-blue-200 font-semibold">
+                    Sign in or create a Next account to unlock Nexto AI seamlessly
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenTopAuth('login')}
+                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-800 dark:text-gray-100 font-bold hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
+                    >
+                      Log In
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenTopAuth('register')}
+                      className="px-2.5 py-1 rounded-lg bg-[#1877F2] text-white font-bold hover:bg-blue-600 transition-colors"
+                    >
+                      Sign Up
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Content (Iframe) */}
               <div className="flex-1 relative bg-white dark:bg-gray-800 overflow-auto min-h-[300px]">

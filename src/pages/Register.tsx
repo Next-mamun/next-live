@@ -45,6 +45,14 @@ const Register: React.FC = () => {
   const searchParams = new URLSearchParams(location.search);
   const returnUrl = normalizeAppRoute(searchParams.get('returnUrl') || '/');
   const forceSsoReauth = searchParams.get('sso_reauth') === '1';
+  const isNextoSsoFlow =
+    returnUrl === '/sso' ||
+    returnUrl.startsWith('/sso?') ||
+    returnUrl.startsWith('/sso/') ||
+    returnUrl.startsWith('/oauth/authorize') ||
+    returnUrl.startsWith('/auth/authorize') ||
+    returnUrl.startsWith('/auth/sso') ||
+    returnUrl.startsWith('/authorize');
 
   React.useEffect(() => {
     if (!currentUser) return;
@@ -132,8 +140,17 @@ const Register: React.FC = () => {
       if (!isInIframe && (error.code === 'auth/popup-blocked' || error.code === 'auth/popup-closed-by-user')) {
         const provider = new GoogleAuthProvider();
         await signInWithRedirect(auth, provider);
-      } else if (isInIframe && error.code === 'auth/popup-blocked') {
-        setError('Popup was blocked inside this embedded view. Please allow popups or sign up with the form below.');
+      } else if (
+        isInIframe &&
+        (error.code === 'auth/popup-blocked' || error.code === 'auth/operation-not-supported-in-this-environment')
+      ) {
+        try {
+          window.top?.postMessage(
+            { type: 'NEXT_IFRAME_AUTH_HANDOFF', provider: 'google', mode: 'register' },
+            window.location.origin
+          );
+        } catch {}
+        setError('Popup was blocked inside this frame. Use the Google Sign In button at the top bar or sign up with the form below.');
       } else if (isInIframe && error.code === 'auth/popup-closed-by-user') {
         setError('Google sign-in popup was closed before completing.');
       } else {
@@ -250,6 +267,10 @@ const Register: React.FC = () => {
     } catch (err: any) {
       if (err.code === 'auth/network-request-failed') {
         setError('Network error: Please check your internet connection and disable ad-blockers.');
+      } else if (err.code === 'auth/email-already-in-use') {
+        setError('This username is already registered. Please log in instead.');
+      } else if (err.code === 'auth/weak-password') {
+        setError('Password must be at least 6 characters.');
       } else {
         setError(err.message || 'Registration failed');
       }
@@ -261,6 +282,11 @@ const Register: React.FC = () => {
   return (
     <div className="flex flex-col items-center justify-center min-h-[90vh] p-4 bg-gradient-to-br from-gray-900 via-black to-gray-900">
       <div className="bg-white/10 p-6 sm:p-10 rounded-3xl shadow-2xl w-full max-w-[480px] border border-white/10 backdrop-blur-xl">
+        {isNextoSsoFlow && (
+          <div className="mb-5 px-3.5 py-2.5 rounded-xl bg-[#1877F2]/20 border border-[#1877F2]/35 text-xs sm:text-sm font-semibold text-blue-200 text-center">
+            Create a Next account to continue to Nexto AI
+          </div>
+        )}
         <div className="mb-8 text-center">
           <img src="https://i.postimg.cc/wxwt5tsk/retouch-2026030721254774.png" alt="Next" className="h-16 w-auto mx-auto mb-4 drop-shadow-lg" />
           <h1 className="text-3xl font-black tracking-tight text-white">Create Account</h1>
@@ -385,14 +411,25 @@ const Register: React.FC = () => {
             Already have an account? Log in
           </Link>
 
-          <button
-            type="button"
-            onClick={() => navigate('/')}
-            className="w-full text-center text-sm font-bold text-gray-400 hover:text-white mt-2 py-1 transition-colors flex items-center justify-center gap-1.5"
-          >
-            <span>Explore Next as Guest</span>
-            <span className="text-[#1877F2]">→</span>
-          </button>
+          {isNextoSsoFlow && typeof window !== 'undefined' && window.self !== window.top ? (
+            <button
+              type="button"
+              onClick={() => window.location.replace('https://nexto-done.vercel.app')}
+              className="w-full text-center text-sm font-bold text-gray-400 hover:text-white mt-2 py-1 transition-colors flex items-center justify-center gap-1.5"
+            >
+              <span>Back to Nexto AI</span>
+              <span className="text-[#1877F2]">→</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              className="w-full text-center text-sm font-bold text-gray-400 hover:text-white mt-2 py-1 transition-colors flex items-center justify-center gap-1.5"
+            >
+              <span>Explore Next as Guest</span>
+              <span className="text-[#1877F2]">→</span>
+            </button>
+          )}
         </form>
       </div>
     </div>
