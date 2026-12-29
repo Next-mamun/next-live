@@ -64,98 +64,37 @@ const Register: React.FC = () => {
     try {
       setIsGoogleLoading(true);
       setError('');
-      const provider = new GoogleAuthProvider();
-      
-      const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
-      const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
-      
-      if (isMobile && !isInIframe) {
-        await signInWithRedirect(auth, provider);
-        return; // Redirect navigates away
-      }
-      
-      const result = await signInWithPopup(auth, provider);
-      
-      try {
-        const userDoc = await getDoc(doc(db, 'profiles', result.user.uid));
-        if (!userDoc.exists()) {
-          // Create new user profile
-          const emailBase = result.user.email?.split('@')[0] || result.user.uid.substring(0, 8);
-          const uniqueUsername = await ensureUniqueUsername(emailBase, result.user.uid);
-          const bio = await generateBio(uniqueUsername);
-          let optionalPhoneHash: string | undefined;
-          if (formData.phoneNumber.trim()) {
-            try {
-              const { normalizePhoneNumber, sha256Hex } = await import('@/services/contactsSyncService');
-              const normalized = normalizePhoneNumber(formData.phoneNumber.trim(), formData.countryCode || '+880');
-              if (normalized) {
-                optionalPhoneHash = await sha256Hex(normalized);
-              }
-            } catch {}
-          }
-          const newProfile = {
-             username: uniqueUsername,
-             display_name: result.user.displayName || uniqueUsername,
-             email: result.user.email,
-             bio: bio,
-             avatar_url: result.user.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${uniqueUsername}`,
-             ...(optionalPhoneHash ? { phone_hash: optionalPhoneHash, discoverable_by_phone: true } : {}),
-             created_at: new Date().toISOString()
-          };
-          try {
-            await setDoc(doc(db, 'profiles', result.user.uid), newProfile);
-          } catch (e) {
-            console.warn("Could not save profile to Firestore (quota?):", e);
-          }
-          const fullProfile = { id: result.user.uid, ...newProfile };
-          await syncProfileToSupabase(fullProfile);
-          await cacheUserInDexie(fullProfile);
-          setCurrentUser(fullProfile as any);
-        } else {
-          const existingProfile = { id: userDoc.id, ...userDoc.data() };
-          await syncProfileToSupabase(existingProfile);
-          await cacheUserInDexie(existingProfile);
-          setCurrentUser(existingProfile as any);
-        }
-      } catch (dbError) {
-        console.warn("Firestore error during Google login (quota exceeded?):", dbError);
-        const emailBase = result.user.email?.split('@')[0] || result.user.uid.substring(0, 8);
-        const uniqueUsername = await ensureUniqueUsername(emailBase, result.user.uid);
-        const fallbackProfile = { 
-          id: result.user.uid, 
-          username: uniqueUsername, 
-          email: result.user.email, 
-          display_name: result.user.displayName || uniqueUsername,
-          avatar_url: result.user.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${uniqueUsername}`,
-          created_at: new Date().toISOString()
-        };
-        await syncProfileToSupabase(fallbackProfile);
-        await cacheUserInDexie(fallbackProfile);
-        setCurrentUser(fallbackProfile as any);
-      }
-      
-      navigate(returnUrl, { replace: true });
-    } catch (error: any) {
-      const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
-      if (!isInIframe && (error.code === 'auth/popup-blocked' || error.code === 'auth/popup-closed-by-user')) {
-        const provider = new GoogleAuthProvider();
-        await signInWithRedirect(auth, provider);
-      } else if (
-        isInIframe &&
-        (error.code === 'auth/popup-blocked' || error.code === 'auth/operation-not-supported-in-this-environment')
-      ) {
+      let extraProfileFields: Record<string, any> | undefined;
+      if (formData.phoneNumber.trim()) {
         try {
-          window.top?.postMessage(
-            { type: 'NEXT_IFRAME_AUTH_HANDOFF', provider: 'google', mode: 'register' },
-            window.location.origin
-          );
+          const { normalizePhoneNumber, sha256Hex } = await import('@/services/contactsSyncService');
+          const normalized = normalizePhoneNumber(formData.phoneNumber.trim(), formData.countryCode || '+880');
+          if (normalized) {
+            extraProfileFields = {
+              phone_hash: await sha256Hex(normalized),
+              discoverable_by_phone: true,
+            };
+          }
         } catch {}
-        setError('Popup was blocked inside this frame. Use the Google Sign In button at the top bar or sign up with the form below.');
-      } else if (isInIframe && error.code === 'auth/popup-closed-by-user') {
-        setError('Google sign-in popup was closed before completing.');
-      } else {
-        setError(error.message);
       }
+      const { signInWithGoogleSmart } = await import('@/lib/nativeGoogleAuth');
+      const res = await signInWithGoogleSmart(setCurrentUser, {
+        mode: 'register',
+        extraProfileFields,
+        returnTo: returnUrl,
+      });
+      if (res.redirected) return;
+      if (res.cancelled) {
+        if (res.error) setError(res.error);
+        return;
+      }
+      if (res.error || !res.user) {
+        setError(res.error || 'Google sign-up failed.');
+        return;
+      }
+      navigate(res.returnTo || returnUrl, { replace: true });
+    } catch (error: any) {
+      setError(error?.message || 'Google sign-up failed.');
     } finally {
       setIsGoogleLoading(false);
     }
@@ -414,7 +353,7 @@ const Register: React.FC = () => {
           {isNextoSsoFlow && typeof window !== 'undefined' && window.self !== window.top ? (
             <button
               type="button"
-              onClick={() => window.location.replace('https://nexto-done.vercel.app')}
+              onClick={() => window.location.replace('https://nextoai.vercel.app')}
               className="w-full text-center text-sm font-bold text-gray-400 hover:text-white mt-2 py-1 transition-colors flex items-center justify-center gap-1.5"
             >
               <span>Back to Nexto AI</span>

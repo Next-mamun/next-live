@@ -1,4 +1,5 @@
 import { getMessaging } from 'firebase-admin/messaging';
+import { getFirestore } from 'firebase-admin/firestore';
 import {
   applySecurityHeaders,
   checkRateLimit,
@@ -61,9 +62,21 @@ export default async function handler(req: any, res: any) {
       }
     }
 
-    const { token, title, body, data } = parsedBody || {};
+    const { token: rawToken, receiverId, title, body, data } = parsedBody || {};
+    let token = typeof rawToken === 'string' ? rawToken.trim() : '';
 
-    if (!token || typeof token !== 'string' || token.length < 20 || token.length > 4096 || /[\s\r\n\0]/.test(token)) {
+    if (!token && typeof receiverId === 'string' && receiverId.trim()) {
+      try {
+        const cleanReceiver = receiverId.trim();
+        const profSnap = await getFirestore(app).collection('profiles').doc(cleanReceiver).get();
+        const fbTok = profSnap.exists ? profSnap.data()?.fcm_token : '';
+        if (typeof fbTok === 'string' && fbTok.trim().length >= 20) {
+          token = fbTok.trim();
+        }
+      } catch {}
+    }
+
+    if (!token || token.length < 20 || token.length > 4096 || /[\s\r\n\0]/.test(token)) {
       return res.status(400).json({ error: 'Valid FCM token is required' });
     }
 
@@ -87,9 +100,32 @@ export default async function handler(req: any, res: any) {
       stringData.sender_id = caller.uid;
     }
 
+    // If caller avatar was base64-cached on client or omitted, fetch real HTTPS avatar URL on server
+    if (!stringData.sender_avatar || !stringData.sender_avatar.startsWith('https://')) {
+      try {
+        const senderSnap = await getFirestore(app).collection('profiles').doc(caller.uid).get();
+        const senderDocAvatar = senderSnap.exists ? senderSnap.data()?.avatar_url || senderSnap.data()?.avatar : '';
+        if (typeof senderDocAvatar === 'string' && senderDocAvatar.startsWith('https://')) {
+          stringData.sender_avatar = senderDocAvatar.slice(0, 512);
+        } else if (typeof (caller as any)?.picture === 'string' && (caller as any).picture.startsWith('https://')) {
+          stringData.sender_avatar = String((caller as any).picture).slice(0, 512);
+        }
+      } catch {}
+    }
+
     const notifTitle = String(title || stringData.title || 'New Notification').slice(0, 120);
     const notifBody = String(body || stringData.body || '').slice(0, 300);
-    const fallbackRoute = stringData.sender_id ? `/messages?user=${encodeURIComponent(stringData.sender_id)}` : '/messages';
+    const isIncomingCall = stringData.type === 'incoming_call';
+    const isCancelCall = stringData.type === 'cancel_call';
+    const isLiveProposal = stringData.type === 'live_proposal';
+    const callMode = stringData.call_type === 'VIDEO' ? 'VIDEO' : 'AUDIO';
+    const fallbackRoute = isIncomingCall && stringData.room_code
+      ? `/meet?code=${encodeURIComponent(stringData.room_code)}&autoAccept=1&call=${callMode}`
+      : stringData.group_id
+      ? `/messages?user=${encodeURIComponent(stringData.group_id)}`
+      : stringData.sender_id
+      ? `/messages?user=${encodeURIComponent(stringData.sender_id)}`
+      : '/messages';
     const safeRelativeUrl = sanitizeInternalAppUrl(stringData.url, fallbackRoute);
 
     stringData.url = safeRelativeUrl;
@@ -107,24 +143,33 @@ export default async function handler(req: any, res: any) {
         ? stringData.sender_avatar
         : '/favicon.ico';
 
+    // Keep Android payload in `data` with `priority: 'high'` + `directBootOk: true` (omitting `notification` at top-level)
+    // so MyFirebaseMessagingService.onMessageReceived ALWAYS wakes up even when phone screen is off or app is killed,
+    // while webpush/apns still render native notifications for browsers & iOS.
     const response = await getMessaging(app).send({
       token,
-      notification: {
-        title: notifTitle,
-        body: notifBody,
-      },
       data: stringData,
       android: {
         priority: 'high',
-        notification: {
-          title: notifTitle,
-          body: notifBody,
-          sound: 'default',
-          priority: 'max',
-          channelId: 'high_importance_channel',
-          defaultSound: true,
-          defaultVibrateTimings: true,
-          clickAction: 'FLUTTER_NOTIFICATION_CLICK',
+        ttl: isIncomingCall || isCancelCall || isLiveProposal ? 60_000 : 2_419_200_000,
+        directBootOk: true,
+        collapseKey: isIncomingCall || isCancelCall
+          ? `call_${stringData.room_code || stringData.sender_id}`
+          : undefined,
+      },
+      apns: {
+        headers: {
+          'apns-priority': '10',
+        },
+        payload: {
+          aps: {
+            alert: {
+              title: notifTitle,
+              body: notifBody,
+            },
+            sound: 'default',
+            badge: 1,
+          },
         },
       },
       webpush: {

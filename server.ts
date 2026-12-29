@@ -21,6 +21,12 @@ import {
   verifyFirebaseCaller,
 } from './api/_security';
 import { handleSsoAuthorizeRequest } from './api/_sso';
+import appConfigHandler from './api/app-config';
+import nativeHandoffHandler from './api/auth/native-handoff';
+import nextoAskHandler from './api/ai/nexto-ask';
+import quickReplyHandler from './api/messages/quick-reply';
+import appIntegrityHandler from './api/app-integrity';
+import publishBackgroundHandler from './api/posts/publish-background';
 
 function getValidSupabaseUrl(): string {
   let raw =
@@ -468,6 +474,13 @@ async function startServer() {
     }
   });
 
+  app.all('/api/app-config', (req, res) => appConfigHandler(req, res));
+  app.all('/api/app-integrity', (req, res) => appIntegrityHandler(req, res));
+  app.all('/api/auth/native-handoff', (req, res) => nativeHandoffHandler(req, res));
+  app.all('/api/ai/nexto-ask', (req, res) => nextoAskHandler(req, res));
+  app.all('/api/messages/quick-reply', (req, res) => quickReplyHandler(req, res));
+  app.all('/api/posts/publish-background', (req, res) => publishBackgroundHandler(req, res));
+
   app.post('/api/send-notification', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const allowedOrigin = getAllowedCorsOrigin(req);
@@ -484,9 +497,21 @@ async function startServer() {
       return res.status(429).json({ error: 'Too many notification requests' });
     }
 
-    const { token, title, body, data } = req.body || {};
+    const { token: rawToken, receiverId, title, body, data } = req.body || {};
+    let token = typeof rawToken === 'string' ? rawToken.trim() : '';
 
-    if (!token || typeof token !== 'string' || token.length < 20 || token.length > 4096 || /[\s\r\n\0]/.test(token)) {
+    if (!token && typeof receiverId === 'string' && receiverId.trim()) {
+      try {
+        const firestore = getAdminFirestore();
+        const profSnap = await firestore.collection('profiles').doc(receiverId.trim()).get();
+        const fbTok = profSnap.exists ? profSnap.data()?.fcm_token : '';
+        if (typeof fbTok === 'string' && fbTok.trim().length >= 20) {
+          token = fbTok.trim();
+        }
+      } catch {}
+    }
+
+    if (!token || token.length < 20 || token.length > 4096 || /[\s\r\n\0]/.test(token)) {
       return res.status(400).json({ error: 'Valid FCM token is required' });
     }
 
@@ -513,7 +538,15 @@ async function startServer() {
 
       const notifTitle = String(title || stringData.title || 'New Notification').slice(0, 120);
       const notifBody = String(body || stringData.body || '').slice(0, 300);
-      const fallbackRoute = stringData.sender_id ? `/messages?user=${encodeURIComponent(stringData.sender_id)}` : '/messages';
+      const isIncomingCall = stringData.type === 'incoming_call';
+      const isLiveProposal = stringData.type === 'live_proposal';
+      const fallbackRoute = isIncomingCall && stringData.room_code
+        ? `/meet?code=${encodeURIComponent(stringData.room_code)}`
+        : stringData.group_id
+        ? `/messages?user=${encodeURIComponent(stringData.group_id)}`
+        : stringData.sender_id
+        ? `/messages?user=${encodeURIComponent(stringData.sender_id)}`
+        : '/messages';
       const safeRelativeUrl = sanitizeInternalAppUrl(stringData.url, fallbackRoute);
 
       stringData.url = safeRelativeUrl;
@@ -533,22 +566,28 @@ async function startServer() {
 
       const response = await admin.messaging().send({
         token,
-        notification: {
-          title: notifTitle,
-          body: notifBody,
-        },
         data: stringData,
         android: {
           priority: 'high',
-          notification: {
-            title: notifTitle,
-            body: notifBody,
-            sound: 'default',
-            priority: 'max',
-            channelId: 'high_importance_channel',
-            defaultSound: true,
-            defaultVibrateTimings: true,
-            clickAction: 'FLUTTER_NOTIFICATION_CLICK',
+          ttl: isIncomingCall || isLiveProposal ? 60_000 : 2_419_200_000,
+          directBootOk: true,
+          collapseKey: isIncomingCall
+            ? `call_${stringData.room_code || stringData.sender_id}`
+            : undefined,
+        },
+        apns: {
+          headers: {
+            'apns-priority': '10',
+          },
+          payload: {
+            aps: {
+              alert: {
+                title: notifTitle,
+                body: notifBody,
+              },
+              sound: 'default',
+              badge: 1,
+            },
           },
         },
         webpush: {

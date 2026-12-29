@@ -53,6 +53,43 @@ const CreatePost = () => {
         setCaption(fullText);
       }
     }
+
+    const applyNativeSharedPayload = async (payload: any) => {
+      if (!payload) return;
+      const comboText = [payload.title, payload.text].filter(Boolean).join(' - ').trim();
+      if (payload.url) {
+        setYtLink(payload.url);
+        setShowYoutube(true);
+      }
+      if (comboText) {
+        setCaption((prev) => prev || comboText);
+      }
+      try {
+        const { loadSharedPayloadFile } = await import('@/services/androidNativeBridge');
+        const sharedFile = await loadSharedPayloadFile(payload);
+        if (sharedFile) {
+          await processFile(sharedFile);
+        }
+      } catch (err) {
+        console.warn('Could not attach shared media file:', err);
+      }
+    };
+
+    import('@/services/androidNativeBridge').then(({ consumeAndroidPendingSharedContent }) => {
+      const pending = consumeAndroidPendingSharedContent();
+      if (pending && (!pending.target || pending.target === 'create_post')) {
+        applyNativeSharedPayload(pending);
+      }
+    }).catch(() => {});
+
+    const onSharedEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail) applyNativeSharedPayload(detail);
+    };
+    window.addEventListener('next_shared_content', onSharedEvent);
+    return () => {
+      window.removeEventListener('next_shared_content', onSharedEvent);
+    };
   }, [location.search]);
 
   useEffect(() => {

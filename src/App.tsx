@@ -14,10 +14,12 @@ import {
   NextoRobotMode,
 } from '@/lib/nextoEmotes';
 import OTAUpdateBanner from '@/components/OTAUpdateBanner';
+import { RemoteConfigOverlay } from '@/components/RemoteConfigOverlay';
 import { UserProfile as User } from '@/types';
 import { toast } from 'sonner';
 import { useQueryClient } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
+import { getCachedNextoPosterSync } from '@/lib/nextoConfig';
 import { normalizeAppRoute, isChatMuted } from '@/lib/utils';
 import {
   AUTO_LOGIN_REINSTALL_KEY,
@@ -110,6 +112,7 @@ const AuthRouteRedirect: React.FC = () => {
 // lazy-load Feed and all secondary routes so first-time visitors render the UI page immediately without waiting for backend SDKs
 import DeepLinkRouterGuard from '@/components/DeepLinkRouterGuard';
 import { GuestLockedView } from '@/components/GuestLockedView';
+import { OfflineBanner } from '@/components/OfflineBanner';
 
 const safeLazy = (importFn: () => Promise<any>) =>
   lazy(async () => {
@@ -140,6 +143,8 @@ const AuthBottomSheet = safeLazy(() =>
   import('@/components/AuthBottomSheet').then((m) => ({ default: m.AuthBottomSheet }))
 );
 const NextoRobot = safeLazy(() => import('@/components/NextoRobot'));
+const NextoRobot3D = safeLazy(() => import('@/components/NextoRobot3D'));
+const IncomingCallOverlay = safeLazy(() => import('@/components/IncomingCallOverlay'));
 const Messages = safeLazy(() => import('@/pages/Messages'));
 const Friends = safeLazy(() => import('@/pages/Friends'));
 const Profile = safeLazy(() => import('@/pages/Profile'));
@@ -156,6 +161,8 @@ const ChildSafety = safeLazy(() => import('@/pages/ChildSafety'));
 const Features = safeLazy(() => import('@/pages/Features'));
 const PrivacyPolicy = safeLazy(() => import('@/pages/PrivacyPolicy'));
 const SsoAuthorize = safeLazy(() => import('@/pages/SsoAuthorize'));
+const NativeGoogleAuth = safeLazy(() => import('@/pages/NativeGoogleAuth'));
+const FileOpener = safeLazy(() => import('@/pages/FileOpener'));
 
 const InitialPageSkeleton: React.FC = () => (
   <div className="max-w-2xl mx-auto px-3 sm:px-4 pt-3 pb-10 space-y-4">
@@ -215,6 +222,7 @@ export const preloadAppRoute = (route: string) => {
       break;
     case 'child-safety': import('@/pages/ChildSafety'); break;
     case 'privacy-policy': import('@/pages/PrivacyPolicy'); break;
+    case 'file-opener': import('@/pages/FileOpener'); break;
   }
 };
 if (typeof window !== 'undefined') {
@@ -232,6 +240,12 @@ const ROUTE_SEO_META: Array<{
     title: 'Next (Nexto) – High-Tech Social Media, Lab, Cinema & Meet',
     description: 'Official Next (Nexto) platform at next-nexto.vercel.app. Explore Lab, Nexto AI, Friends, Inbox, Cinema watch parties, and encrypted P2P Meet 100% free.',
     canonicalPath: () => '/',
+  },
+  {
+    match: (p) => p.startsWith('/islamic') || p.startsWith('/lab/islamic'),
+    title: 'Islamic Companion | Next Lab',
+    description: 'Ad-free 5 daily prayer times, Azan alerts, Qibla direction, and daily prayer completion tracker.',
+    canonicalPath: () => '/lab/islamic',
   },
   {
     match: (p) => p.startsWith('/lab'),
@@ -299,6 +313,12 @@ const ROUTE_SEO_META: Array<{
     description: 'Sign in with your Next account to authorize Nexto AI.',
     canonicalPath: () => '/sso/authorize',
   },
+  {
+    match: (p) => p.startsWith('/file-opener'),
+    title: 'Universal File Opener | Next',
+    description: 'Open MKV, MP4, audio, ZIP archives, CSV spreadsheets, JSON, code, logs, PDFs, and images offline inside Next.',
+    canonicalPath: () => '/file-opener',
+  },
 ];
 
 const RouteSeo: React.FC = () => {
@@ -349,7 +369,7 @@ import { useGlobalStore } from '@/store/useGlobalStore';
 import { AuthContext, AuthContextType, ThemeContext, ThemeContextType, useAuth, useTheme } from '@/contexts/AuthContext';
 
 const AppLayout: React.FC = () => {
-  const { currentUser } = useAuth();
+  const { currentUser, setCurrentUser } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
   const isSsoPage =
@@ -359,7 +379,11 @@ const AppLayout: React.FC = () => {
     location.pathname === '/auth/authorize' ||
     location.pathname === '/auth/sso' ||
     location.pathname === '/authorize';
-  const isAuthPage = location.pathname === '/login' || location.pathname === '/register' || isSsoPage;
+  const isAuthPage =
+    location.pathname === '/login' ||
+    location.pathname === '/register' ||
+    location.pathname === '/auth/native-google' ||
+    isSsoPage;
   const isMessages = location.pathname.startsWith('/messages');
   const isCinema = location.pathname.startsWith('/cinema');
   const isMeet = location.pathname.startsWith('/meet');
@@ -372,7 +396,119 @@ const AppLayout: React.FC = () => {
     if (isAuthPage) {
       useGlobalStore.getState().closeAuthModal();
     }
-  }, [isAuthPage]);
+    if (typeof window !== 'undefined' && (window as any).AndroidApp) {
+      const keepOn = ['/meet', '/reels', '/cinema'].some((p) => location.pathname.startsWith(p));
+      const isReels = location.pathname.startsWith('/reels');
+      const isFileOpener = location.pathname.startsWith('/file-opener');
+      const isIslamicRoute = location.pathname.startsWith('/islamic') || location.pathname.startsWith('/lab/islamic');
+      const isDark = document.documentElement.classList.contains('dark');
+      import('@/services/androidNativeBridge').then(({ setAndroidSystemUi, setAndroidPipEligible, setAndroidAdContext }) => {
+        setAndroidSystemUi({
+          statusBarColor: isCinema || isMeet ? '#000000' : isDark ? '#0b0f19' : '#FFFFFF',
+          darkIcons: !isDark && !isCinema && !isMeet,
+          keepScreenOn: keepOn,
+        });
+        setAndroidPipEligible(Boolean(isCinema || isMeet));
+        setAndroidAdContext({
+          route: location.pathname,
+          isTyping: isAuthPage,
+          isMediaPlaying: isReels || isCinema,
+          isCallActive: isMeet,
+          suppressBanner: isIslamicRoute || isMessages || isReels || isCinema || isMeet || isFileOpener || isAuthPage,
+          suppressFullscreenAds: isIslamicRoute || isMessages || isReels || isCinema || isMeet || isFileOpener || isAuthPage,
+        });
+      }).catch(() => {});
+    }
+  }, [isAuthPage, location.pathname, isMessages, isCinema, isMeet]);
+
+  // Catch Chrome/browser Google OAuth callbacks even if Android killed the WebView in the background
+  useEffect(() => {
+    if (typeof window === 'undefined' || !(window as any).AndroidApp) return;
+    let dispose: (() => void) | undefined;
+    let cancelled = false;
+    import('@/lib/nativeGoogleAuth')
+      .then(({ installGlobalNativeGoogleAuthListener }) => {
+        if (cancelled) return;
+        dispose = installGlobalNativeGoogleAuthListener(setCurrentUser, (signedInUser, returnTo) => {
+          toast.success(`Signed in successfully! Welcome, ${signedInUser.display_name || signedInUser.username || 'friend'}`);
+          const target = returnTo && returnTo.startsWith('/') && !returnTo.startsWith('//') ? returnTo : '';
+          if (target && (location.pathname === '/login' || location.pathname === '/register' || target !== `${location.pathname}${location.search}`)) {
+            navigate(target, { replace: true });
+          } else if (location.pathname === '/login' || location.pathname === '/register') {
+            navigate('/', { replace: true });
+          }
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      dispose?.();
+    };
+  }, [setCurrentUser, navigate, location.pathname]);
+
+  // Global keyboard / input focus guard so AdMob banner & fullscreen ads never interrupt typing anywhere
+  useEffect(() => {
+    if (typeof window === 'undefined' || !(window as any).AndroidApp) return;
+    let blurTimer: number | null = null;
+    const isEditable = (el: EventTarget | null) => {
+      if (!(el instanceof HTMLElement)) return false;
+      const tag = el.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || el.isContentEditable;
+    };
+    const pushFocusState = (typing: boolean) => {
+      const isIslamicRoute = location.pathname.startsWith('/islamic') || location.pathname.startsWith('/lab/islamic');
+      import('@/services/androidNativeBridge').then(({ setAndroidAdContext }) => {
+        setAndroidAdContext({
+          route: location.pathname,
+          isTyping: typing,
+          isMediaPlaying: location.pathname.startsWith('/reels') || location.pathname.startsWith('/cinema'),
+          isCallActive: location.pathname.startsWith('/meet'),
+          suppressBanner: isIslamicRoute || typing || isMessages || isCinema || isMeet,
+          suppressFullscreenAds: isIslamicRoute || typing || isMessages || isCinema || isMeet,
+        });
+      }).catch(() => {});
+    };
+    const onFocusIn = (e: FocusEvent) => {
+      if (isEditable(e.target)) {
+        if (blurTimer) { clearTimeout(blurTimer); blurTimer = null; }
+        pushFocusState(true);
+      }
+    };
+    const onFocusOut = () => {
+      if (blurTimer) clearTimeout(blurTimer);
+      blurTimer = window.setTimeout(() => {
+        if (!isEditable(document.activeElement)) {
+          pushFocusState(false);
+        }
+      }, 450);
+    };
+    document.addEventListener('focusin', onFocusIn, true);
+    document.addEventListener('focusout', onFocusOut, true);
+    return () => {
+      if (blurTimer) clearTimeout(blurTimer);
+      document.removeEventListener('focusin', onFocusIn, true);
+      document.removeEventListener('focusout', onFocusOut, true);
+    };
+  }, [location.pathname, isMessages, isCinema, isMeet]);
+
+  useEffect(() => {
+    const onShared = () => {
+      if (!location.pathname.startsWith('/create-post')) {
+        navigate('/create-post');
+      }
+    };
+    const onOpenedFile = () => {
+      if (!location.pathname.startsWith('/file-opener')) {
+        navigate('/file-opener');
+      }
+    };
+    window.addEventListener('next_shared_content', onShared);
+    window.addEventListener('next_opened_file', onOpenedFile);
+    return () => {
+      window.removeEventListener('next_shared_content', onShared);
+      window.removeEventListener('next_opened_file', onOpenedFile);
+    };
+  }, [location.pathname, navigate]);
 
   // Progressive on-device warm-up AFTER initial UI paints: silently preloads core tabs (Friends, Inbox, Notifications, Profile)
   // so once downloaded once they stay in SW Cache Storage and open instantaneously without blocking first paint.
@@ -498,6 +634,63 @@ const AppLayout: React.FC = () => {
           if (msgType === 'message' && (!isMessageAlertsEnabled() || (senderId && isChatMuted(senderId)))) return;
           if (msgType === 'mention' && !isMentionAlertsEnabled()) return;
 
+          if (msgType === 'cancel_call') {
+            const cancelCode = payload.data?.room_code || '';
+            useGlobalStore.getState().clearIncomingCallPopup(cancelCode || undefined);
+            import('@/services/androidNativeBridge').then(({ dismissAndroidIncomingCall }) => {
+              dismissAndroidIncomingCall();
+            }).catch(() => {});
+            window.dispatchEvent(new CustomEvent('NEXT_CALL_SIGNAL', {
+              detail: { type: 'CANCEL_CALL', room_code: cancelCode, sender_id: senderId }
+            }));
+            return;
+          }
+
+          if (msgType === 'incoming_call' && payload.data?.room_code) {
+            const roomCode = String(payload.data.room_code);
+            const callType: 'AUDIO' | 'VIDEO' = payload.data?.call_type === 'VIDEO' ? 'VIDEO' : 'AUDIO';
+            const callerName = String(payload.data?.sender_name || payload.notification?.title || payload.data?.title || 'Incoming Call');
+            const callerAvatar = String(payload.data?.sender_avatar || '');
+            const callUrl = `/meet?code=${encodeURIComponent(roomCode)}&autoAccept=1&call=${callType}${
+              senderId ? `&caller=${encodeURIComponent(senderId)}` : ''
+            }${callerName ? `&callerName=${encodeURIComponent(callerName)}` : ''}`;
+
+            safeSessionSet(`meet_call_target_${roomCode}`, JSON.stringify({
+              id: senderId || '',
+              name: callerName,
+              avatar: callerAvatar,
+            }));
+
+            import('@/services/androidNativeBridge').then(({ triggerAndroidIncomingCall }) => {
+              triggerAndroidIncomingCall({
+                callerId: senderId || '',
+                callerName,
+                callType,
+                callerAvatar,
+                roomUrl: callUrl,
+                roomCode,
+              });
+            }).catch(() => {});
+
+            const alreadyInMeetRoom =
+              typeof window !== 'undefined' &&
+              window.location.pathname.startsWith('/meet') &&
+              window.location.search.toUpperCase().includes(roomCode.toUpperCase());
+
+            if (!alreadyInMeetRoom) {
+              useGlobalStore.getState().setIncomingCallPopup({
+                roomCode,
+                callerId: senderId || '',
+                callerName,
+                callerAvatar,
+                callType,
+                url: callUrl,
+                timestamp: Date.now(),
+              });
+            }
+            return;
+          }
+
           const isLiveProposal = msgType === 'live_proposal' || payload.data?.action === 'LIVE_PROPOSAL_REQUEST';
           if (isLiveProposal && senderId) {
             useGlobalStore.getState().setPendingLiveProposal({
@@ -588,6 +781,63 @@ const AppLayout: React.FC = () => {
           if (msgType === 'message' && (!notifSvc.isMessageAlertsEnabled() || (senderId && isChatMuted(senderId)))) return;
           if (msgType === 'mention' && !notifSvc.isMentionAlertsEnabled()) return;
 
+          if (msgType === 'cancel_call') {
+            const cancelCode = payload.data?.room_code || '';
+            useGlobalStore.getState().clearIncomingCallPopup(cancelCode || undefined);
+            import('@/services/androidNativeBridge').then(({ dismissAndroidIncomingCall }) => {
+              dismissAndroidIncomingCall();
+            }).catch(() => {});
+            window.dispatchEvent(new CustomEvent('NEXT_CALL_SIGNAL', {
+              detail: { type: 'CANCEL_CALL', room_code: cancelCode, sender_id: senderId }
+            }));
+            return;
+          }
+
+          if (msgType === 'incoming_call' && payload.data?.room_code) {
+            const roomCode = String(payload.data.room_code);
+            const callType: 'AUDIO' | 'VIDEO' = payload.data?.call_type === 'VIDEO' ? 'VIDEO' : 'AUDIO';
+            const callerName = String(payload.data?.sender_name || payload.title || 'Incoming Call');
+            const callerAvatar = String(payload.data?.sender_avatar || '');
+            const callUrl = `/meet?code=${encodeURIComponent(roomCode)}&autoAccept=1&call=${callType}${
+              senderId ? `&caller=${encodeURIComponent(senderId)}` : ''
+            }${callerName ? `&callerName=${encodeURIComponent(callerName)}` : ''}`;
+
+            safeSessionSet(`meet_call_target_${roomCode}`, JSON.stringify({
+              id: senderId || '',
+              name: callerName,
+              avatar: callerAvatar,
+            }));
+
+            import('@/services/androidNativeBridge').then(({ triggerAndroidIncomingCall }) => {
+              triggerAndroidIncomingCall({
+                callerId: senderId || '',
+                callerName,
+                callType,
+                callerAvatar,
+                roomUrl: callUrl,
+                roomCode,
+              });
+            }).catch(() => {});
+
+            const alreadyInMeetRoom =
+              typeof window !== 'undefined' &&
+              window.location.pathname.startsWith('/meet') &&
+              window.location.search.toUpperCase().includes(roomCode.toUpperCase());
+
+            if (!alreadyInMeetRoom) {
+              useGlobalStore.getState().setIncomingCallPopup({
+                roomCode,
+                callerId: senderId || '',
+                callerName,
+                callerAvatar,
+                callType,
+                url: callUrl,
+                timestamp: Date.now(),
+              });
+            }
+            return;
+          }
+
           const isLiveProposal = msgType === 'live_proposal' || payload.data?.action === 'LIVE_PROPOSAL_REQUEST';
           if (isLiveProposal && senderId) {
             useGlobalStore.getState().setPendingLiveProposal({
@@ -672,6 +922,17 @@ const AppLayout: React.FC = () => {
               });
             }
           }
+        })
+        .on('broadcast', { event: 'CALL_SIGNAL' }, (event) => {
+          const payload = event.payload;
+          if (!payload) return;
+          if (payload.type === 'CANCEL_CALL') {
+            useGlobalStore.getState().clearIncomingCallPopup(payload.room_code || undefined);
+            import('@/services/androidNativeBridge').then(({ dismissAndroidIncomingCall }) => {
+              dismissAndroidIncomingCall();
+            }).catch(() => {});
+          }
+          window.dispatchEvent(new CustomEvent('NEXT_CALL_SIGNAL', { detail: payload }));
         })
         .subscribe();
     }).catch(() => {});
@@ -911,6 +1172,9 @@ const AppLayout: React.FC = () => {
               <Route path="/reels" element={<Reels />} />
               <Route path="/reels/:id" element={<Reels />} />
               <Route path="/lab" element={<Lab />} />
+              <Route path="/lab/islamic" element={<Lab initialTab="islamic" />} />
+              <Route path="/islamic" element={<Lab initialTab="islamic" />} />
+              <Route path="/file-opener" element={<FileOpener />} />
               <Route path="/features" element={<Features />} />
               <Route path="/nexto" element={<Features />} />
               <Route path="/about" element={<Features />} />
@@ -958,6 +1222,7 @@ const AppLayout: React.FC = () => {
               <Route path="/auth/authorize" element={<SsoAuthorize />} />
               <Route path="/auth/sso" element={<SsoAuthorize />} />
               <Route path="/authorize" element={<SsoAuthorize />} />
+              <Route path="/auth/native-google" element={<NativeGoogleAuth />} />
 
               {/* Protected Features with Guest Locked View */}
               <Route 
@@ -1011,6 +1276,11 @@ const AppLayout: React.FC = () => {
       {isAuthModalOpen && (
         <Suspense fallback={null}>
           <AuthBottomSheet />
+        </Suspense>
+      )}
+      {currentUser && (
+        <Suspense fallback={null}>
+          <IncomingCallOverlay />
         </Suspense>
       )}
     </div>
@@ -1328,6 +1598,18 @@ const App: React.FC = () => {
       document.documentElement.classList.remove('dark');
       safeLocalSet('next_media_theme', 'light');
     }
+    if (typeof window !== 'undefined' && (window as any).AndroidApp) {
+      const p = window.location.pathname || '/';
+      const keepOn = ['/meet', '/reels', '/cinema'].some((r) => p.startsWith(r));
+      const forceBlack = p.startsWith('/cinema') || p.startsWith('/meet');
+      import('@/services/androidNativeBridge').then(({ setAndroidSystemUi }) => {
+        setAndroidSystemUi({
+          statusBarColor: forceBlack ? '#000000' : darkMode ? '#0b0f19' : '#FFFFFF',
+          darkIcons: !darkMode && !forceBlack,
+          keepScreenOn: keepOn,
+        });
+      }).catch(() => {});
+    }
   }, [darkMode]);
 
   useEffect(() => {
@@ -1391,6 +1673,10 @@ const App: React.FC = () => {
   };
 
   const logout = async () => {
+    try {
+      const { clearAndroidNativeSession } = await import('@/services/androidNativeBridge');
+      clearAndroidNativeSession();
+    } catch {}
     try {
       const [{ auth }, { signOut }] = await Promise.all([
         import('@/lib/firebase'),
@@ -1463,6 +1749,23 @@ const App: React.FC = () => {
     safeLocalSet('next_media_user', JSON.stringify(cleanCurrentUser));
     useGlobalStore.getState().setCurrentUser(cleanCurrentUser);
 
+    import('@/services/androidNativeBridge').then(({ syncAndroidWidgetUserProfile, syncAndroidAuthSession }) => {
+      syncAndroidWidgetUserProfile(cleanCurrentUser);
+      Promise.all([
+        import('@/lib/clientAuth'),
+        import('@/lib/firebase'),
+      ]).then(([{ getFirebaseIdToken }, { auth, app }]) => {
+        getFirebaseIdToken(2000, false).then((tok) => {
+          if (tok) {
+            syncAndroidAuthSession(tok, cleanCurrentUser, {
+              refreshToken: auth.currentUser?.refreshToken || '',
+              firebaseApiKey: String((app.options as any)?.apiKey || ''),
+            });
+          }
+        }).catch(() => {});
+      }).catch(() => {});
+    }).catch(() => {});
+
     let cancelled = false;
     let backfillTimer: any;
     let unsubMessages: any;
@@ -1516,6 +1819,28 @@ const App: React.FC = () => {
           if (cancelled) return;
           unsubMessages = useGlobalStore.getState().initMessageListener(currentUser.id);
           unsubNotifs = useGlobalStore.getState().initNotificationListener(currentUser.id);
+
+          if ((window as any).AndroidApp) {
+            import('@/services/androidNativeBridge').then(({ syncAndroidWidgetChats, syncAndroidWidgetReels }) => {
+              localDB.conversations.toArray().then((convs) => {
+                if (Array.isArray(convs) && convs.length > 0) {
+                  const sorted = [...convs]
+                    .sort((a: any, b: any) => Number(b.updated_at || 0) - Number(a.updated_at || 0))
+                    .map((c: any) => ({
+                      ...c,
+                      lastMessage: c.last_message || (c.last_message_text ? { content: c.last_message_text } : undefined),
+                    }));
+                  syncAndroidWidgetChats(sorted, {}, currentUser.id);
+                }
+              }).catch(() => {});
+
+              localDB.feed_videos.limit(10).toArray().then((vids) => {
+                if (Array.isArray(vids) && vids.length > 0) {
+                  syncAndroidWidgetReels(vids);
+                }
+              }).catch(() => {});
+            }).catch(() => {});
+          }
         }).catch(console.warn);
       }).catch(() => {});
     }, 150);
@@ -1576,6 +1901,13 @@ const App: React.FC = () => {
     let unmounted = false;
     let unsubscribeAuth: (() => void) | null = null;
     (window as any).__NEXT_APP_MOUNTED = true;
+
+    if (typeof window !== 'undefined' && (window as any).AndroidApp) {
+      import('@/services/androidNativeBridge').then((bridge) => {
+        (window as any).__nextNativeBridge = bridge;
+        bridge.syncRemoteConfigToAndroid().catch(() => {});
+      }).catch(() => {});
+    }
 
     // Hard failsafe: never keep the router blocked on Loading Next... for more than 1.5s on slow BD carriers
     const authUnlockTimer = setTimeout(() => {
@@ -1664,6 +1996,17 @@ const App: React.FC = () => {
 
           if (user) {
              fetchUserProfile(user.uid);
+             user.getIdToken().then((tok) => {
+               Promise.all([
+                 import('@/services/androidNativeBridge'),
+                 import('@/lib/firebase'),
+               ]).then(([{ syncAndroidAuthSession }, { app }]) => {
+                 syncAndroidAuthSession(tok, safeGetStoredUser() || { id: user.uid }, {
+                   refreshToken: user.refreshToken || '',
+                   firebaseApiKey: String((app.options as any)?.apiKey || ''),
+                 });
+               }).catch(() => {});
+             }).catch(() => {});
           } else {
              const savedUser = safeGetStoredUser();
              if (savedUser) {
@@ -1679,6 +2022,12 @@ const App: React.FC = () => {
         if (!unmounted) setLoadingAuth(false);
       }
     }, authBootDelay);
+
+    if (typeof window !== 'undefined' && (window as any).AndroidApp) {
+      import('@/services/androidNativeBridge').then(({ syncRemoteConfigToAndroid }) => {
+        syncRemoteConfigToAndroid().catch(() => {});
+      }).catch(() => {});
+    }
 
     return () => {
       unmounted = true;
@@ -1738,6 +2087,9 @@ const App: React.FC = () => {
         syncProfileToSupabase(data).catch(() => {});
 
         const { password: _removedPwd, ...cachedCopy } = { ...data };
+        if (typeof data.avatar_url === 'string' && data.avatar_url.startsWith('https://')) {
+           (cachedCopy as any).remote_avatar_url = data.avatar_url;
+        }
         if (cachedCopy.avatar_url) {
            cachedCopy.avatar_url = await withTimeout(getBase64Image(cachedCopy.avatar_url), 2500, cachedCopy.avatar_url);
         }
@@ -1809,16 +2161,21 @@ const App: React.FC = () => {
       }}>
         {loadingAuth ? (
           <div className="min-h-screen bg-[#f0f2f5] dark:bg-[#000000] flex items-center justify-center">
-            <div className="flex flex-col items-center gap-4">
-              <div className="relative flex items-center justify-center">
-                <div className="fast-spin rounded-full h-16 w-16 border-4 border-gray-200 dark:border-gray-800 border-t-[#1877F2]" />
-                <img
-                  src="/Next-AppLogo.jpg"
-                  alt="Next"
-                  className="absolute w-11 h-11 rounded-full object-cover shadow-sm"
-                />
+            <div className="flex flex-col items-center gap-3">
+              <div className="w-[148px] h-[148px] flex items-center justify-center">
+                <Suspense
+                  fallback={
+                    getCachedNextoPosterSync() ? (
+                      <img src={getCachedNextoPosterSync() || ''} alt="Nexto" className="w-[132px] h-[132px] object-contain animate-pulse" />
+                    ) : (
+                      <Loader2 className="w-10 h-10 text-[#1877F2] animate-spin" />
+                    )
+                  }
+                >
+                  <NextoRobot3D size={148} emote="wave" loopEmote />
+                </Suspense>
               </div>
-              <p className="text-gray-500 dark:text-gray-400 font-bold animate-pulse">Loading Next...</p>
+              <p className="text-gray-600 dark:text-gray-300 font-bold text-sm tracking-wide">Nexto is waking up...</p>
             </div>
           </div>
         ) : (
@@ -1826,7 +2183,9 @@ const App: React.FC = () => {
             <RouteSeo />
             <DeepLinkRouterGuard>
               <AppLayout />
+              <OfflineBanner />
               <OTAUpdateBanner />
+              <RemoteConfigOverlay />
             </DeepLinkRouterGuard>
           </BrowserRouter>
         )}

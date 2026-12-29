@@ -46,79 +46,23 @@ export const AuthBottomSheet: React.FC = () => {
     try {
       setLoading(true);
       setError('');
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: 'select_account' });
-
-      const isStandalone = window.matchMedia('(display-mode: standalone)').matches || (window.navigator as any).standalone;
-      if (isStandalone) {
-        await signInWithRedirect(auth, provider);
+      const { signInWithGoogleSmart } = await import('@/lib/nativeGoogleAuth');
+      const res = await signInWithGoogleSmart(setCurrentUser, {
+        mode: 'login',
+        returnTo: currentPath || '/',
+      });
+      if (res.redirected) return;
+      if (res.cancelled) {
+        if (res.error) setError(res.error);
         return;
       }
-
-      const result = await signInWithPopup(auth, provider);
-      const uid = result.user.uid;
-
-      try {
-        const userDoc = await getDoc(doc(db, 'profiles', uid));
-        if (!userDoc.exists()) {
-          const emailBase = result.user.email?.split('@')[0] || uid.substring(0, 8);
-          const uniqueUsername = await ensureUniqueUsername(emailBase, uid);
-          let bio = 'Hello! I am using Next.';
-          try {
-            const { generateBio } = await import('@/services/geminiService');
-            bio = await generateBio(uniqueUsername);
-          } catch (e) {}
-
-          const newProfile = {
-            id: uid,
-            username: uniqueUsername,
-            display_name: result.user.displayName || uniqueUsername,
-            email: result.user.email,
-            bio,
-            avatar_url: result.user.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${uniqueUsername}`,
-            created_at: new Date().toISOString()
-          };
-          try {
-            await setDoc(doc(db, 'profiles', uid), newProfile);
-          } catch (e) {
-            console.warn('Could not save profile directly (quota):', e);
-          }
-          syncProfileToSupabase(newProfile).catch(() => {});
-          cacheUserInDexie(newProfile).catch(() => {});
-          handleSuccess(newProfile);
-        } else {
-          const existingProfile = { id: userDoc.id, ...userDoc.data() };
-          syncProfileToSupabase(existingProfile).catch(() => {});
-          cacheUserInDexie(existingProfile).catch(() => {});
-          handleSuccess(existingProfile);
-        }
-      } catch (dbErr) {
-        console.warn('Profile fetch error during Google auth:', dbErr);
-        const emailBase = result.user.email?.split('@')[0] || uid.substring(0, 8);
-        const uniqueUsername = await ensureUniqueUsername(emailBase, uid);
-        const fallbackProfile = {
-          id: uid,
-          username: uniqueUsername,
-          display_name: result.user.displayName || uniqueUsername,
-          email: result.user.email,
-          avatar_url: result.user.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${uniqueUsername}`,
-          created_at: new Date().toISOString()
-        };
-        syncProfileToSupabase(fallbackProfile).catch(() => {});
-        cacheUserInDexie(fallbackProfile).catch(() => {});
-        handleSuccess(fallbackProfile);
+      if (res.error || !res.user) {
+        setError(res.error || 'Google sign-in failed');
+        return;
       }
+      handleSuccess(res.user);
     } catch (err: any) {
-      if (err.code === 'auth/popup-blocked' || err.code === 'auth/popup-closed-by-user') {
-        try {
-          const provider = new GoogleAuthProvider();
-          await signInWithRedirect(auth, provider);
-        } catch (e: any) {
-          setError(e.message || 'Failed to authenticate with Google');
-        }
-      } else {
-        setError(err.message || 'Google sign-in failed');
-      }
+      setError(err?.message || 'Google sign-in failed');
     } finally {
       setLoading(false);
     }

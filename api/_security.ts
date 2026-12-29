@@ -194,6 +194,8 @@ const ALLOWED_ROUTE_PREFIXES = [
   '/cinema',
   '/meet',
   '/lab',
+  '/islamic',
+  '/file-opener',
   '/nexto',
   '/features',
   '/about',
@@ -209,7 +211,12 @@ const ALLOWED_ROUTE_PREFIXES = [
 
 function isApprovedPreviewHost(hostname: string): boolean {
   const host = hostname.toLowerCase();
-  if (host === 'next-nexto.vercel.app' || host === 'localhost' || host === '127.0.0.1') {
+  if (
+    host === 'next-nexto.vercel.app' ||
+    host === 'nextoai.vercel.app' ||
+    host === 'localhost' ||
+    host === '127.0.0.1'
+  ) {
     return true;
   }
   if ((host.startsWith('ais-dev-') || host.startsWith('ais-pre-')) && host.endsWith('.run.app')) {
@@ -708,7 +715,7 @@ function isEmbeddableAuthRequest(req?: any): boolean {
 export function buildContentSecurityPolicy(req?: any): string {
   const embeddableAuth = isEmbeddableAuthRequest(req);
   const frameAncestors = embeddableAuth
-    ? "frame-ancestors 'self' https://next-nexto.vercel.app https://nexto-done.vercel.app https://aistudio.google.com"
+    ? "frame-ancestors 'self' https://next-nexto.vercel.app https://nextoai.vercel.app https://aistudio.google.com"
     : process.env.VERCEL === '1'
     ? "frame-ancestors 'self'"
     : "frame-ancestors 'self' https://aistudio.google.com";
@@ -721,7 +728,7 @@ export function buildContentSecurityPolicy(req?: any): string {
     "img-src 'self' data: blob: https:",
     "media-src 'self' data: blob: https:",
     "connect-src 'self' blob: data: https: wss:",
-    "frame-src 'self' https://nexto-done.vercel.app https://next-ielts.vercel.app https://drive.google.com https://www.youtube.com https://www.youtube-nocookie.com https://accounts.google.com https://next-489515.firebaseapp.com",
+    "frame-src 'self' https://nextoai.vercel.app https://next-ielts.vercel.app https://drive.google.com https://www.youtube.com https://www.youtube-nocookie.com https://accounts.google.com https://next-489515.firebaseapp.com",
     "worker-src 'self' blob:",
     "object-src 'none'",
     "base-uri 'self'",
@@ -736,7 +743,7 @@ export function applySecurityHeaders(res: any, req?: any): void {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader(
     'Permissions-Policy',
-    'camera=*, microphone=*, geolocation=(), payment=(), usb=()'
+    'camera=*, microphone=*, geolocation=(self), payment=(), usb=()'
   );
   res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
   res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');

@@ -7,12 +7,18 @@ import { useAuth } from '@/contexts/AuthContext';
 import { performTopLevelGoogleAuth } from '@/lib/topLevelGoogleAuth';
 import { toast } from 'sonner';
 
-const NEXTO_APP_URL = 'https://nexto-done.vercel.app';
+const NEXTO_APP_URL = 'https://nextoai.vercel.app';
 
 const Nexto: React.FC = () => {
   const { currentUser, setCurrentUser } = useAuth();
   const navigate = useNavigate();
-  const [launched, setLaunched] = useState(false);
+  const [launched, setLaunched] = useState(() => {
+    try {
+      return sessionStorage.getItem('next_nexto_workspace_open_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [iframeLoading, setIframeLoading] = useState(true);
   const [googleSigningIn, setGoogleSigningIn] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -21,7 +27,8 @@ const Nexto: React.FC = () => {
     if (googleSigningIn) return;
     setGoogleSigningIn(true);
     try {
-      const res = await performTopLevelGoogleAuth(setCurrentUser);
+      try { sessionStorage.setItem('next_nexto_workspace_open_v1', '1'); } catch {}
+      const res = await performTopLevelGoogleAuth(setCurrentUser, '/nexto');
       if (res.error) {
         toast.error(res.error);
       } else if (res.user) {
@@ -67,6 +74,7 @@ const Nexto: React.FC = () => {
                   if (launched && iframeRef.current) {
                     iframeRef.current.src = NEXTO_APP_URL;
                   } else {
+                    try { sessionStorage.setItem('next_nexto_workspace_open_v1', '1'); } catch {}
                     setLaunched(true);
                   }
                 }}

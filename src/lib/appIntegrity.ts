@@ -6,7 +6,7 @@ const OFFICIAL_HOSTS = new Set([
 
 const TRUSTED_FRAME_PARENTS = [
   'https://next-nexto.vercel.app',
-  'https://nexto-done.vercel.app',
+  'https://nextoai.vercel.app',
   'https://next-ielts.vercel.app',
   'https://aistudio.google.com',
 ];
@@ -160,6 +160,19 @@ export function enforceAppIntegrity(): boolean {
           'This Android build failed signature integrity verification. Please install the official Next app.'
         );
         return false;
+      }
+    }
+    if (androidBridge && typeof androidBridge.getSecurityReport === 'function') {
+      const rawReport = androidBridge.getSecurityReport();
+      if (rawReport) {
+        const parsed = JSON.parse(rawReport);
+        if (parsed?.enforced === true && parsed?.tampered === true) {
+          renderBlockedNotice(
+            'Security Verification Failed',
+            'This device or modified APK failed runtime integrity protection. Please use the official Next app.'
+          );
+          return false;
+        }
       }
     }
   } catch {

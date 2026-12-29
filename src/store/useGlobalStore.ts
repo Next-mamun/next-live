@@ -27,6 +27,16 @@ export interface PendingLiveProposal {
   timestamp: number;
 }
 
+export interface IncomingCallPayload {
+  roomCode: string;
+  callerId: string;
+  callerName: string;
+  callerAvatar?: string;
+  callType: 'AUDIO' | 'VIDEO';
+  url: string;
+  timestamp: number;
+}
+
 const PENDING_LIVE_PROPOSALS_KEY = 'next_pending_live_proposals';
 const LIVE_PROPOSAL_TTL_MS = 2 * 60 * 1000;
 
@@ -74,6 +84,9 @@ interface GlobalState {
   pendingLiveProposals: Record<string, PendingLiveProposal>;
   setPendingLiveProposal: (proposal: PendingLiveProposal) => void;
   clearPendingLiveProposal: (senderId: string) => void;
+  incomingCallPopup: IncomingCallPayload | null;
+  setIncomingCallPopup: (call: IncomingCallPayload | null) => void;
+  clearIncomingCallPopup: (roomCode?: string) => void;
   isAuthModalOpen: boolean;
   authModalMessage: string;
   authModalAction: (() => void) | null;
@@ -230,6 +243,14 @@ export const useGlobalStore = create<GlobalState>()(
         delete next[senderId];
         writeStoredLiveProposals(next);
         set({ pendingLiveProposals: next });
+      },
+      incomingCallPopup: null,
+      setIncomingCallPopup: (call) => set({ incomingCallPopup: call }),
+      clearIncomingCallPopup: (roomCode) => {
+        const current = get().incomingCallPopup;
+        if (!current) return;
+        if (roomCode && current.roomCode && current.roomCode !== roomCode) return;
+        set({ incomingCallPopup: null });
       },
       isAuthModalOpen: false,
       authModalMessage: 'Join Next to like, comment and interact',

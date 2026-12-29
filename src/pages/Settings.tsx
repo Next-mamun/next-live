@@ -929,6 +929,62 @@ const Settings: React.FC = () => {
   const [customEmotes, setCustomEmotes] = useState<RobotEmote[]>(() => getCustomNextoEmotes());
   const [emoteStudioOpen, setEmoteStudioOpen] = useState(false);
   const [draftEmote, setDraftEmote] = useState<RobotEmote>(() => createDefaultCustomEmote());
+  const isAndroidNative = typeof window !== 'undefined' && Boolean((window as any).AndroidApp);
+  const [floatingNextoOn, setFloatingNextoOn] = useState<boolean>(() => {
+    try {
+      return Boolean((window as any).AndroidApp?.isFloatingNextoRunning?.());
+    } catch {
+      return false;
+    }
+  });
+  const [biometricLockOn, setBiometricLockOn] = useState<boolean>(() => {
+    try {
+      return Boolean((window as any).AndroidApp?.isAppLockEnabled?.());
+    } catch {
+      return false;
+    }
+  });
+
+  const handleToggleFloatingNexto = () => {
+    const bridge = (window as any).AndroidApp;
+    if (!bridge) return;
+    if (floatingNextoOn) {
+      bridge.stopFloatingNexto?.();
+      setFloatingNextoOn(false);
+      toast.info('Phone-wide floating Nexto Robot hidden.');
+      return;
+    }
+    if (bridge.canDrawOverlays && !bridge.canDrawOverlays()) {
+      toast.info('Please allow "Display over other apps" for Next, then tap the switch again.');
+      bridge.requestOverlayPermission?.();
+      return;
+    }
+    bridge.startFloatingNexto?.();
+    setFloatingNextoOn(true);
+    toast.success('Nexto Robot is now floating across your phone! Drag it anywhere.');
+  };
+
+  const handleToggleBiometricLock = async () => {
+    const bridge = (window as any).AndroidApp;
+    if (!bridge) return;
+    if (bridge.hasBiometricSupport && !bridge.hasBiometricSupport()) {
+      toast.error('Please set up a Fingerprint, Face, or PIN lock in Android Settings first.');
+      return;
+    }
+    const { authenticateAndroidBiometric, setAndroidAppLockEnabled } = await import('@/services/androidNativeBridge');
+    const authRes = await authenticateAndroidBiometric(
+      biometricLockOn ? 'Disable App Lock' : 'Enable Next App Lock',
+      'Verify your fingerprint or screen lock'
+    );
+    if (!authRes.success) {
+      toast.error(authRes.error || 'Biometric verification cancelled.');
+      return;
+    }
+    const nextVal = !biometricLockOn;
+    setAndroidAppLockEnabled(nextVal);
+    setBiometricLockOn(nextVal);
+    toast.success(nextVal ? 'Biometric App Lock enabled!' : 'Biometric App Lock disabled.');
+  };
 
   const selectedEmoteMeta = useMemo(() => {
     if (isCustomEmoteId(robotEmote)) {
@@ -1339,6 +1395,21 @@ const Settings: React.FC = () => {
                     }
                     border={nextoEnabled}
                   />
+                  {isAndroidNative && (
+                    <Row
+                      icon={<Smartphone size={18} className="text-[#1877F2]" />}
+                      title="Floating Nexto Robot Across Phone"
+                      description="Keep a draggable Nexto bubble over all apps so you can wake it anywhere to ask questions."
+                      action={
+                        <Toggle
+                          checked={floatingNextoOn}
+                          onChange={handleToggleFloatingNexto}
+                          label="Toggle Floating Nexto Across Phone"
+                        />
+                      }
+                      border={nextoEnabled}
+                    />
+                  )}
                   {nextoEnabled && (
                     <div className="divide-y divide-gray-100 dark:divide-gray-800 bg-gray-50/60 dark:bg-gray-950/50">
                       {/* Robot Style: 3D (Default) vs 2D Classic */}
@@ -2028,8 +2099,23 @@ const Settings: React.FC = () => {
                         label="Toggle Auto-Login After App Reinstall"
                       />
                     }
-                    border={false}
+                    border={isAndroidNative}
                   />
+                  {isAndroidNative && (
+                    <Row
+                      icon={<Shield size={18} className="text-emerald-500" />}
+                      title="Biometric App Lock (Fingerprint / Face)"
+                      description="Require fingerprint, face unlock, or device PIN whenever you open the Next Android app."
+                      action={
+                        <Toggle
+                          checked={biometricLockOn}
+                          onChange={handleToggleBiometricLock}
+                          label="Toggle Biometric App Lock"
+                        />
+                      }
+                      border={false}
+                    />
+                  )}
                 </Section>
 
                 <Section title="Saved Accounts">
@@ -2279,7 +2365,7 @@ const Settings: React.FC = () => {
                             to="/privacy-policy"
                             className="inline-flex items-center gap-1 text-xs font-bold text-[#1877F2] hover:underline"
                           >
-                            <span>Full Policy (EN / বাংলা)</span>
+                            <span>Full Policy</span>
                             <ExternalLink size={13} />
                           </Link>
                         </div>

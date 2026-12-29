@@ -8,7 +8,7 @@ import {
   verifyFirebaseCaller,
 } from './_security.js';
 
-export const DEFAULT_NEXTO_ALLOWED_ORIGINS = ['https://nexto-done.vercel.app'];
+export const DEFAULT_NEXTO_ALLOWED_ORIGINS = ['https://nextoai.vercel.app'];
 export const SSO_TOKEN_TTL_SECONDS = 240; // 4 minutes (within 3-5 minute window)
 
 export interface NextSsoTokenPayload {

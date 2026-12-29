@@ -266,6 +266,56 @@ export const requestNotificationPermission = async () => {
   }
 };
 
+const cachedHttpsAvatarByUid = new Map<string, string>();
+
+export const resolveSyncHttpsAvatar = (user?: any): string => {
+  const candidates = [
+    user?.remote_avatar_url,
+    user?.photoURL,
+    auth.currentUser?.photoURL,
+    user?.avatar_url,
+    user?.avatar,
+    cachedHttpsAvatarByUid.get(String(user?.id || auth.currentUser?.uid || '')),
+  ];
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.startsWith('https://')) {
+      return c.slice(0, 512);
+    }
+  }
+  return '';
+};
+
+const resolveHttpsSenderAvatar = async (senderId?: string, rawAvatar?: string): Promise<string> => {
+  if (rawAvatar && rawAvatar.startsWith('https://')) {
+    if (senderId) cachedHttpsAvatarByUid.set(senderId, rawAvatar.slice(0, 512));
+    return rawAvatar.slice(0, 512);
+  }
+  if (senderId && cachedHttpsAvatarByUid.has(senderId)) {
+    return cachedHttpsAvatarByUid.get(senderId) || '';
+  }
+  if (auth.currentUser?.uid === senderId && auth.currentUser.photoURL?.startsWith('https://')) {
+    const p = auth.currentUser.photoURL.slice(0, 512);
+    cachedHttpsAvatarByUid.set(senderId, p);
+    return p;
+  }
+  if (senderId) {
+    try {
+      const { supabase } = await import('@/lib/supabase');
+      const { data: prof } = await supabase
+        .from('profiles')
+        .select('avatar_url')
+        .eq('id', senderId)
+        .maybeSingle();
+      if (prof?.avatar_url && String(prof.avatar_url).startsWith('https://')) {
+        const clean = String(prof.avatar_url).slice(0, 512);
+        cachedHttpsAvatarByUid.set(senderId, clean);
+        return clean;
+      }
+    } catch {}
+  }
+  return '';
+};
+
 const sanitizePushData = (data?: any): Record<string, string> => {
   const clean: Record<string, string> = {};
   if (!data || typeof data !== 'object') return clean;
@@ -320,6 +370,10 @@ const tokenCache = new Map<string, { token: string, expiry: number }>();
 export const triggerNotification = async (receiverId: string, title: string, body: string, data?: any) => {
   if (!receiverId) return null;
 
+  const senderId = String(data?.sender_id || getActiveUserIdFallback() || '');
+  const resolvedAvatar = await resolveHttpsSenderAvatar(senderId, data?.sender_avatar);
+  const enrichedData = data ? { ...data, sender_avatar: resolvedAvatar || data.sender_avatar } : data;
+
   // 1. Instant Real-Time In-App Delivery via Supabase REST Broadcast (httpSend avoids unsubscribed channel failures)
   try {
     const { supabase } = await import('@/lib/supabase');
@@ -327,7 +381,7 @@ export const triggerNotification = async (receiverId: string, title: string, bod
     const broadcastPayload = {
       title,
       body,
-      data,
+      data: sanitizePushData(enrichedData),
       timestamp: Date.now()
     };
     if (typeof channel.httpSend === 'function') {
@@ -386,7 +440,7 @@ export const triggerNotification = async (receiverId: string, title: string, bod
       }
 
       if (token) {
-        const res = await sendPushNotification(token, title, body, data, receiverId);
+        const res = await sendPushNotification(token, title, body, enrichedData, receiverId);
         // If Supabase token was stale, fallback-check Firestore once for a fresher token
         if (res?.notRegistered) {
           try {
@@ -394,7 +448,7 @@ export const triggerNotification = async (receiverId: string, title: string, bod
             const fbToken = userDoc.exists() ? userDoc.data()?.fcm_token : '';
             if (fbToken && fbToken !== token) {
               tokenCache.set(receiverId, { token: fbToken, expiry: Date.now() + 10 * 60 * 1000 });
-              await sendPushNotification(fbToken, title, body, data, receiverId);
+              await sendPushNotification(fbToken, title, body, enrichedData, receiverId);
             }
           } catch (_) {}
         }

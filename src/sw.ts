@@ -2,13 +2,13 @@
 import { precacheAndRoute, cleanupOutdatedCaches } from 'workbox-precaching';
 import { clientsClaim } from 'workbox-core';
 import { registerRoute } from 'workbox-routing';
-import { NetworkFirst, NetworkOnly, CacheFirst } from 'workbox-strategies';
+import { NetworkFirst, NetworkOnly, CacheFirst, StaleWhileRevalidate } from 'workbox-strategies';
 import { ExpirationPlugin } from 'workbox-expiration';
 import { CacheableResponsePlugin } from 'workbox-cacheable-response';
 
 declare let self: ServiceWorkerGlobalScope;
 
-const SW_VERSION = (import.meta as any).env?.VITE_BUILD_TIME || 'v3';
+const SW_VERSION = (import.meta as any).env?.VITE_BUILD_TIME || 'v4';
 const HTML_SHELL_CACHE = `next-html-shell-${SW_VERSION}`;
 const ASSETS_CACHE = `next-assets-${SW_VERSION}`;
 const SW_META_CACHE = 'next-sw-meta';
@@ -22,13 +22,13 @@ cleanupOutdatedCaches();
 // Precache lightweight PWA assets (icons & manifest)
 precacheAndRoute((self as any).__WB_MANIFEST || []);
 
-// Seed offline HTML shell on install with bounded timeout so slow networks never stall SW installation
+// Seed offline HTML shell on install with generous timeout so slow SIM carriers still complete cleanly
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     try {
       const cache = await caches.open(HTML_SHELL_CACHE);
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3500);
+      const timer = setTimeout(() => controller.abort(), 7000);
       try {
         const resp = await fetch('/', { cache: 'no-store', signal: controller.signal });
         if (resp && resp.ok) {
@@ -82,7 +82,8 @@ self.addEventListener('activate', (event) => {
           const isProtectedClient =
             client.url.includes('/cinema') ||
             client.url.includes('/meet') ||
-            client.url.includes('/messages');
+            client.url.includes('/messages') ||
+            client.url.includes('/file-opener');
           if (!prevVer && hadLegacyPrecache && !isProtectedClient && 'navigate' in client) {
             await (client as WindowClient).navigate(client.url).catch(() => {});
           } else {
@@ -94,25 +95,89 @@ self.addEventListener('activate', (event) => {
   })());
 });
 
-// Never cache version.json, Firebase Auth handlers, or API routes in the service worker
+// Never intercept API routes, version manifest, Firebase auth handlers, or Android local file stream proxy
 registerRoute(
-  ({ url }) => url.pathname === '/version.json' || url.pathname.startsWith('/api/') || url.pathname.startsWith('/__/auth/'),
+  ({ url }) =>
+    url.pathname === '/version.json' ||
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/__/auth/') ||
+    url.pathname.startsWith('/__local_file/'),
   new NetworkOnly()
 );
 
-// Always use NetworkFirst for page navigations so Web/PWA users get latest index.html,
-// while falling back cleanly to the cached SPA shell on slow carriers or deep-link URLs (/messages, /post/:id, etc.)
+// Explicit cache-bust navigations (Admin cacheEpoch bump or manual retry) always fetch fresh HTML
+registerRoute(
+  ({ request, url }) =>
+    request.mode === 'navigate' &&
+    (url.searchParams.has('_cv') || url.searchParams.has('_bust')),
+  new NetworkFirst({
+    cacheName: HTML_SHELL_CACHE,
+    networkTimeoutSeconds: 10,
+    plugins: [
+      new CacheableResponsePlugin({ statuses: [200] }),
+      {
+        requestWillFetch: async ({ request }) =>
+          new Request(request.url, {
+            method: request.method,
+            headers: request.headers,
+            cache: 'no-store',
+          }),
+        cacheKeyWillBeUsed: async () => new Request(`${self.location.origin}/`),
+        cacheWillUpdate: async ({ response }) => {
+          if (!response || response.status !== 200) return null;
+          const ct = String(response.headers.get('content-type') || '').toLowerCase();
+          return ct.includes('text/html') ? response : null;
+        },
+      },
+    ],
+  })
+);
+
+// Auth / SSO / Login navigations stay NetworkFirst so sessions and OAuth callbacks are always fresh
+registerRoute(
+  ({ request, url }) =>
+    request.mode === 'navigate' &&
+    (/^\/(auth|sso|login|register)(\/|$)/i.test(url.pathname) ||
+      url.pathname.startsWith('/__/auth/')),
+  new NetworkFirst({
+    cacheName: HTML_SHELL_CACHE,
+    networkTimeoutSeconds: 8,
+    plugins: [
+      new CacheableResponsePlugin({ statuses: [200] }),
+      {
+        cacheKeyWillBeUsed: async () => new Request(`${self.location.origin}/`),
+        cacheWillUpdate: async ({ response }) => {
+          if (!response || response.status !== 200) return null;
+          const ct = String(response.headers.get('content-type') || '').toLowerCase();
+          return ct.includes('text/html') ? response : null;
+        },
+        handlerDidError: async () => {
+          const shellCache = await caches.open(HTML_SHELL_CACHE);
+          return (
+            (await shellCache.match('/')) ||
+            (await shellCache.match('/index.html')) ||
+            (await caches.match('/')) ||
+            Response.error()
+          );
+        },
+      },
+    ],
+  })
+);
+
+// Normal SPA navigations use StaleWhileRevalidate normalized to '/' so repeat opens load instantaneously
+// while silently updating the cached HTML shell in the background for the next launch.
 registerRoute(
   ({ request, url }) =>
     request.mode === 'navigate' &&
     !/\.(?:xml|txt|json|png|jpe?g|ico|svg|webp|glb|js|css)$/i.test(url.pathname) &&
     !/^\/google[a-z0-9]+\.html$/i.test(url.pathname),
-  new NetworkFirst({
+  new StaleWhileRevalidate({
     cacheName: HTML_SHELL_CACHE,
-    networkTimeoutSeconds: 3,
     plugins: [
       new CacheableResponsePlugin({ statuses: [200] }),
       {
+        cacheKeyWillBeUsed: async () => new Request(`${self.location.origin}/`),
         cacheWillUpdate: async ({ response }) => {
           if (!response || response.status !== 200) return null;
           const ct = String(response.headers.get('content-type') || '').toLowerCase();
@@ -137,7 +202,10 @@ registerRoute(
 registerRoute(
   ({ url, request }) =>
     url.pathname.startsWith('/assets/') &&
-    (request.destination === 'script' || request.destination === 'style' || request.destination === 'font' || /\.(js|css|woff2?|svg|png|webp)$/i.test(url.pathname)) &&
+    (request.destination === 'script' ||
+      request.destination === 'style' ||
+      request.destination === 'font' ||
+      /\.(js|css|woff2?|svg|png|webp)$/i.test(url.pathname)) &&
     !url.pathname.includes('group1-shard'),
   new CacheFirst({
     cacheName: ASSETS_CACHE,
@@ -151,14 +219,14 @@ registerRoute(
         },
       },
       new ExpirationPlugin({
-        maxEntries: 180,
+        maxEntries: 220,
         maxAgeSeconds: 30 * 24 * 60 * 60,
       }),
     ],
   })
 );
 
-// Cache 3D Nexto GLB model so the floating 3D robot loads instantaneously on repeat opens
+// Cache 3D Nexto GLB model so the floating 3D robot loads instantaneously on repeat opens & offline
 registerRoute(
   ({ url }) => url.pathname.endsWith('.glb'),
   new CacheFirst({
@@ -180,9 +248,69 @@ registerRoute(
   })
 );
 
+// Cache boot script & public static images/icons/fonts with StaleWhileRevalidate for zero-wait repeat opens
+registerRoute(
+  ({ url }) =>
+    url.origin === self.location.origin &&
+    !url.pathname.startsWith('/assets/') &&
+    (url.pathname === '/nexto-boot.js' ||
+      /\.(?:png|jpe?g|webp|svg|ico|woff2?|ttf)$/i.test(url.pathname)),
+  new StaleWhileRevalidate({
+    cacheName: ASSETS_CACHE,
+    plugins: [
+      {
+        cacheWillUpdate: async ({ response }) => {
+          if (!response || response.status !== 200) return null;
+          const ct = String(response.headers.get('content-type') || '').toLowerCase();
+          if (ct.includes('text/html')) return null;
+          return response;
+        },
+      },
+      new ExpirationPlugin({
+        maxEntries: 120,
+        maxAgeSeconds: 30 * 24 * 60 * 60,
+      }),
+    ],
+  })
+);
+
+// Warm-cache active JS/CSS URLs on boot so full offline startup always succeeds cleanly
 self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
+    return;
+  }
+
+  if (event.data && event.data.type === 'CACHE_ACTIVE_SHELL_URLS' && Array.isArray(event.data.urls)) {
+    const urls: string[] = event.data.urls
+      .filter((u: unknown) => typeof u === 'string' && u.startsWith(self.location.origin))
+      .slice(0, 40);
+
+    event.waitUntil((async () => {
+      try {
+        const assetCache = await caches.open(ASSETS_CACHE);
+        const shellCache = await caches.open(HTML_SHELL_CACHE);
+
+        const homeResp = await fetch('/', { cache: 'no-store' }).catch(() => null);
+        if (homeResp && homeResp.ok && String(homeResp.headers.get('content-type') || '').includes('text/html')) {
+          await shellCache.put('/', homeResp.clone());
+          await shellCache.put('/index.html', homeResp);
+        }
+
+        await Promise.all(
+          urls.map(async (u) => {
+            try {
+              const existing = await assetCache.match(u);
+              if (existing) return;
+              const resp = await fetch(u);
+              if (resp && resp.ok && !String(resp.headers.get('content-type') || '').includes('text/html')) {
+                await assetCache.put(u, resp);
+              }
+            } catch (_) {}
+          })
+        );
+      } catch (_) {}
+    })());
   }
 });
 
@@ -205,8 +333,7 @@ try {
 
   messaging.onBackgroundMessage((payload: any) => {
     console.log('[sw.ts] Received background message ', payload);
-    
-    // Module 2: Silent FCM Push Purge
+
     if (
       payload.data &&
       payload.data.action === 'DELETE_POST' &&
@@ -236,8 +363,6 @@ try {
       } catch (err) {
         console.warn('[sw.ts] IndexedDB open failed:', err);
       }
-      
-      // Do not show a notification for silent background sync
       return;
     }
 
@@ -262,15 +387,19 @@ try {
 
 self.addEventListener('notificationclick', (event: any) => {
   event.notification.close();
-  
+
   let urlToOpen = '/';
   const data = event.notification.data;
-  
+
   if (data) {
-    if (data.type === 'message' && data.sender_id) {
-      urlToOpen = `/messages?user=${encodeURIComponent(String(data.sender_id))}`;
-    } else if (data.url) {
+    if (data.url) {
       urlToOpen = data.url;
+    } else if (data.type === 'incoming_call' && data.room_code) {
+      urlToOpen = `/meet?code=${encodeURIComponent(String(data.room_code))}`;
+    } else if (data.type === 'message' && data.group_id) {
+      urlToOpen = `/messages?user=${encodeURIComponent(String(data.group_id))}`;
+    } else if (data.type === 'message' && data.sender_id) {
+      urlToOpen = `/messages?user=${encodeURIComponent(String(data.sender_id))}`;
     } else if (data.post_id) {
       urlToOpen = `/post/${encodeURIComponent(String(data.post_id))}`;
     } else if (data.type === 'friend_request' || data.type === 'friend_accept') {
@@ -278,7 +407,6 @@ self.addEventListener('notificationclick', (event: any) => {
     }
   }
 
-  // Strictly enforce same-origin relative routes (block external phishing redirects or // scheme-relative URLs)
   try {
     if (typeof urlToOpen !== 'string') {
       urlToOpen = '/';
@@ -308,7 +436,6 @@ self.addEventListener('notificationclick', (event: any) => {
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients: any) => {
-      // If a window is already open, focus it and soft-navigate via postMessage (avoids destroying SPA state)
       if (windowClients && windowClients.length > 0) {
         const client = windowClients[0];
         try {
@@ -319,7 +446,6 @@ self.addEventListener('notificationclick', (event: any) => {
         }
         return client;
       }
-      // If no open tab, launch a new window with the deep link target
       if (self.clients.openWindow) {
         return self.clients.openWindow(urlToOpen);
       }

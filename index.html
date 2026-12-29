@@ -3,9 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=0, interactive-widget=resizes-content">
-  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
-  <meta http-equiv="Pragma" content="no-cache" />
-  <meta http-equiv="Expires" content="0" />
+  <meta name="format-detection" content="telephone=no" />
   <link rel="dns-prefetch" href="https://fonts.googleapis.com" />
 
   <script>
@@ -59,11 +57,19 @@
 
       function triggerFailsafeReload(reason) {
         if (isRecovering || window.__NEXT_APP_MOUNTED) return;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
         var lastReload = Number(safeSessionGet(reloadLockKey) || '0');
         if (Date.now() - lastReload > 15000) {
           isRecovering = true;
           safeSessionSet(reloadLockKey, String(Date.now()));
           console.warn('⚠️ [White Screen Prevention] Reloading due to asset/chunk error:', reason);
+          try {
+            if (window.AndroidApp && typeof window.AndroidApp.clearCache === 'function') {
+              window.AndroidApp.clearCache();
+            } else if (window.AndroidApp && typeof window.AndroidApp.executeCommand === 'function') {
+              window.AndroidApp.executeCommand('clear_cache', '{}');
+            }
+          } catch (_) {}
           clearSwAndCaches().finally(function() {
             try { window.location.replace(buildBustUrl()); } catch (_) { window.location.reload(); }
           });
@@ -83,13 +89,13 @@
         }, 1800);
       }
 
-      // 2. Catch critical bundle load failures before React mounts
+      // 2. Catch critical JS/CSS bundle load failures before React mounts
       window.addEventListener('error', function(e) {
         var target = e && e.target;
-        if (target && target.tagName === 'SCRIPT') {
-          var src = target.src || '';
+        if (target && (target.tagName === 'SCRIPT' || (target.tagName === 'LINK' && target.rel === 'stylesheet'))) {
+          var src = target.src || target.href || '';
           if (src.indexOf(window.location.origin) === 0 || src.indexOf('/assets/') > -1 || src.indexOf('/src/') > -1) {
-            triggerFailsafeReload('Script load failed: ' + src);
+            triggerFailsafeReload('Asset load failed: ' + src);
             return;
           }
         }
@@ -106,27 +112,43 @@
         }
       });
 
-      // 3. Non-destructive slow-network hint (NEVER aborts or wipes in-progress script downloads on slow mobile networks!)
+      // 3. Slow Network / Boot Stall Watchdog: show recovery controls at 18s without silently wiping valid cache
       setTimeout(function() {
         if (window.__NEXT_APP_MOUNTED) return;
         var splash = document.getElementById('next-boot-splash');
-        if (!splash) return;
+        if (!splash || document.getElementById('next-slow-network-hint')) return;
 
         var hint = document.createElement('div');
         hint.id = 'next-slow-network-hint';
-        hint.style.cssText = 'margin-top:8px;text-align:center;max-width:300px;padding:0 16px;';
+        hint.style.cssText = 'margin-top:10px;text-align:center;max-width:320px;padding:0 16px;';
         hint.innerHTML =
-          '<p style="margin:0 0 10px;font-size:12px;color:#65676B;line-height:1.45;">ইন্টারনেট ধীরগতির কারণে লোড হতে একটু সময় লাগছে। অপেক্ষা করুন অথবা রিট্রাই চাপুন।</p>' +
-          '<button id="next-watchdog-reload-btn" style="padding:9px 18px;border:none;border-radius:10px;background:#1877F2;color:#fff;font-weight:700;font-size:13px;cursor:pointer;">Retry Now</button>';
+          '<p style="margin:0 0 12px;font-size:12px;color:#65676B;line-height:1.5;">Loading is taking longer than usual due to a slow internet connection. Please wait or clear cache and retry.</p>' +
+          '<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">' +
+          '<button id="next-watchdog-reload-btn" style="padding:10px 16px;border:none;border-radius:10px;background:#1877F2;color:#fff;font-weight:700;font-size:13px;cursor:pointer;">Clear Cache & Retry</button>' +
+          '<button id="next-watchdog-offline-btn" style="padding:10px 14px;border:1px solid #cbd5e1;border-radius:10px;background:#fff;color:#0f172a;font-weight:600;font-size:13px;cursor:pointer;">Offline File Opener</button>' +
+          '</div>';
         splash.appendChild(hint);
 
         var btn = document.getElementById('next-watchdog-reload-btn');
         if (btn) {
           btn.addEventListener('click', function() {
-            btn.textContent = 'Retrying...';
+            btn.textContent = 'Cleaning Cache...';
+            try {
+              if (window.AndroidApp && typeof window.AndroidApp.clearCache === 'function') {
+                window.AndroidApp.clearCache();
+              } else if (window.AndroidApp && typeof window.AndroidApp.executeCommand === 'function') {
+                window.AndroidApp.executeCommand('clear_cache', '{}');
+              }
+            } catch (_) {}
             clearSwAndCaches().finally(function() {
               try { window.location.replace(buildBustUrl()); } catch (_) { window.location.reload(); }
             });
+          });
+        }
+        var offBtn = document.getElementById('next-watchdog-offline-btn');
+        if (offBtn) {
+          offBtn.addEventListener('click', function() {
+            window.location.href = '/file-opener';
           });
         }
       }, 18000);
@@ -487,12 +509,18 @@
 
   <div id="root">
     <div id="next-boot-splash" style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#f0f2f5;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;">
-      <style>@keyframes nextBootSpin{to{transform:rotate(360deg)}}</style>
-      <div style="position:relative;width:64px;height:64px;display:flex;align-items:center;justify-content:center;">
-        <div style="width:64px;height:64px;border-radius:9999px;border:4px solid rgba(24,119,242,0.18);border-top-color:#1877F2;animation:nextBootSpin 0.8s linear infinite;box-sizing:border-box;"></div>
-        <img src="/Next-AppLogo.jpg" alt="Next" style="position:absolute;width:44px;height:44px;border-radius:9999px;object-fit:cover;box-shadow:0 4px 14px rgba(24,119,242,0.22);" />
+      <style>
+        @keyframes nextoHaloPulse {
+          0%, 100% { transform: scale(0.94); opacity: 0.65; }
+          50% { transform: scale(1.06); opacity: 1; }
+        }
+      </style>
+      <div id="next-boot-avatar-box" style="position:relative;width:152px;height:152px;display:flex;align-items:center;justify-content:center;">
+        <div style="position:absolute;inset:12px;border-radius:9999px;background:radial-gradient(circle, rgba(56,189,248,0.28) 0%, rgba(24,119,242,0.08) 60%, transparent 75%);animation:nextoHaloPulse 1.8s ease-in-out infinite;"></div>
+        <img id="next-boot-glb-poster" alt="Nexto 3D Robot" style="display:none;position:relative;z-index:1;width:140px;height:140px;object-fit:contain;filter:drop-shadow(0 10px 18px rgba(24,119,242,0.28));" />
+        <div id="next-boot-glb-stage" style="position:absolute;inset:0;z-index:2;width:152px;height:152px;opacity:0;transition:opacity 220ms ease-out;"></div>
       </div>
-      <div style="font-size:13px;font-weight:700;color:#65676B;letter-spacing:0.02em;">Opening Next...</div>
+      <div id="next-boot-label" style="font-size:14px;font-weight:800;color:#475569;letter-spacing:0.01em;">Nexto is waking up...</div>
     </div>
   </div>
   <script>
@@ -503,6 +531,36 @@
           document.body.style.backgroundColor = '#000000';
           var s = document.getElementById('next-boot-splash');
           if (s) s.style.background = '#000000';
+          var lbl = document.getElementById('next-boot-label');
+          if (lbl) lbl.style.color = '#cbd5e1';
+        }
+        var poster = localStorage.getItem('nexto_3d_poster_v3');
+        var posterImg = document.getElementById('next-boot-glb-poster');
+        if (poster && poster.indexOf('data:image/') === 0 && posterImg) {
+          posterImg.src = poster;
+          posterImg.style.display = 'block';
+        }
+        var stage = document.getElementById('next-boot-glb-stage');
+        var initGlbBoot = function() {
+          if (window.__NEXT_APP_MOUNTED || !stage || typeof window.mountNextoGlbBoot !== 'function') return;
+          window.__nextBootUnmount = window.mountNextoGlbBoot({
+            container: stage,
+            glbUrl: '/nexto-final.glb',
+            size: 152,
+            onReady: function() {
+              if (stage) stage.style.opacity = '1';
+              if (posterImg) posterImg.style.display = 'none';
+            }
+          });
+        };
+        if (typeof window.mountNextoGlbBoot === 'function') {
+          initGlbBoot();
+        } else {
+          var bootScript = document.createElement('script');
+          bootScript.src = '/nexto-boot.js';
+          bootScript.async = true;
+          bootScript.onload = initGlbBoot;
+          document.head.appendChild(bootScript);
         }
       } catch (_) {}
     })();

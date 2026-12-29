@@ -125,6 +125,82 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               }
             }
 
+            // Native Android OS-level resumable background upload for videos (survives exit, kill, offline, & reboot)
+            if (isVideo && (type === 'post' || type === 'reel') && file instanceof File) {
+              try {
+                const {
+                  isAndroidBackgroundUploadSupported,
+                  enqueueAndroidBackgroundUpload,
+                } = await import('@/services/androidNativeBridge');
+
+                if (isAndroidBackgroundUploadSupported()) {
+                  setUploads(prev => prev.map(x => x.id === id ? { ...x, status: 'uploading', progress: 1 } : x));
+                  clearInterval(interval);
+
+                  const handoff = await enqueueAndroidBackgroundUpload(
+                    file,
+                    {
+                      jobId: id,
+                      type: type === 'reel' ? 'reel' : 'post',
+                      userId: String(metadata?.userId || ''),
+                      content: String(metadata?.payload?.content || metadata?.payload?.caption || metadata?.content || ''),
+                      mediaType: 'video',
+                      category: metadata?.category || metadata?.payload?.category,
+                      thumbnailUrl: metadata?.payload?.thumbnail_url,
+                    },
+                    (stagePct) => {
+                      setUploads(prev => prev.map(x => x.id === id ? { ...x, progress: Math.max(x.progress, stagePct) } : x));
+                    }
+                  );
+
+                  if (handoff.ok) {
+                    toast.success('Background video upload started', {
+                      description: 'Your upload will finish automatically even if you leave the app or lose connection temporarily.',
+                    });
+
+                    const nativeUrl = await new Promise<string>((resolve, reject) => {
+                      const onNativeProgress = (ev: Event) => {
+                        const d = (ev as CustomEvent)?.detail;
+                        if (!d || d.jobId !== id) return;
+                        if (typeof d.progress === 'number') {
+                          setUploads(prev =>
+                            prev.map(x => x.id === id ? { ...x, status: 'uploading', progress: Math.max(5, Math.min(99, d.progress)) } : x)
+                          );
+                        }
+                        if (d.status === 'success') {
+                          window.removeEventListener('next_bg_transfer_progress', onNativeProgress);
+                          resolve(String(d.mediaUrl || ''));
+                        } else if (d.status === 'error' || d.status === 'cancelled') {
+                          window.removeEventListener('next_bg_transfer_progress', onNativeProgress);
+                          reject(new Error(d.error || 'Background upload cancelled or failed'));
+                        }
+                      };
+                      window.addEventListener('next_bg_transfer_progress', onNativeProgress);
+                      controller.signal.addEventListener('abort', () => {
+                        window.removeEventListener('next_bg_transfer_progress', onNativeProgress);
+                        reject(new Error('Aborted'));
+                      });
+                    });
+
+                    const { invalidatePostsCache } = await import('@/lib/redis');
+                    await invalidatePostsCache().catch(() => {});
+                    setUploads(prev => prev.map(u => u.id === id ? { ...u, progress: 100, status: 'success' } : u));
+                    idb.del(`file_${id}`);
+                    if (metadata?.onSuccess) {
+                      await metadata.onSuccess(nativeUrl);
+                    }
+                    setTimeout(() => {
+                      setUploads(prev => prev.filter(u => u.id !== id));
+                    }, 3000);
+                    return;
+                  }
+                }
+              } catch (bgErr: any) {
+                if (bgErr?.message === 'Aborted') throw bgErr;
+                console.warn('Native background upload handoff skipped, falling back to browser upload:', bgErr);
+              }
+            }
+
             let fileBody: File | Blob;
             
             if (file instanceof File) {

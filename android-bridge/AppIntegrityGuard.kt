@@ -47,7 +47,7 @@ class AppIntegrityGuard(
             "next-489515.firebaseapp.com",
             "accounts.google.com",
             "apis.google.com",
-            "nexto-done.vercel.app",
+            "nextoai.vercel.app",
             "next-ielts.vercel.app"
         )
 

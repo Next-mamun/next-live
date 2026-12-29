@@ -2,10 +2,12 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { 
   BookOpen, AlertCircle, Code, ChevronLeft, Play, ExternalLink, Camera, 
   RefreshCw, Download, RotateCcw, StopCircle, GraduationCap, Award, 
-  Maximize2, Minimize2, Sparkles, X, Check
+  Maximize2, Minimize2, Sparkles, X, Check, FolderOpen, Moon
 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import { sanitizeExternalUrl } from '@/lib/urlSafety';
+import IslamicCompanion from '@/components/IslamicCompanion';
 import {
   createSafeVideoRecorder,
   getMediaPermissionErrorMessage,
@@ -42,21 +44,52 @@ const CAMERA_FILTERS: FilterEffect[] = [
   { id: 'midnight', label: 'Midnight', css: 'hue-rotate(180deg) saturate(1.25) contrast(1.1)', gradient: 'from-blue-700 to-indigo-900' }
 ];
 
-const Lab: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'menu' | 'ielts' | 'results' | 'ebooks' | 'coderunner' | 'camera'>(() => {
+type LabTab = 'menu' | 'ielts' | 'results' | 'ebooks' | 'coderunner' | 'camera' | 'islamic';
+
+interface LabProps {
+  initialTab?: LabTab;
+}
+
+const Lab: React.FC<LabProps> = ({ initialTab }) => {
+  const [activeTab, setActiveTab] = useState<LabTab>(() => {
+    if (initialTab) return initialTab;
     try {
       const saved = sessionStorage.getItem('next_lab_active_tab');
-      if (saved && ['menu', 'ielts', 'results', 'ebooks', 'coderunner', 'camera'].includes(saved)) {
-        return saved as any;
+      if (saved && ['menu', 'ielts', 'results', 'ebooks', 'coderunner', 'camera', 'islamic'].includes(saved)) {
+        return saved as LabTab;
       }
     } catch (e) {}
     return 'menu';
   });
 
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+      try {
+        sessionStorage.setItem('next_lab_active_tab', initialTab);
+      } catch (e) {}
+    }
+  }, [initialTab]);
+
+  // Enforce strict Zero-Ads policy whenever Islamic section is open inside Lab
+  useEffect(() => {
+    if (typeof window === 'undefined' || !(window as any).AndroidApp) return;
+    const isIslamicActive = activeTab === 'islamic';
+    import('@/services/androidNativeBridge')
+      .then(({ setAndroidAdContext }) => {
+        setAndroidAdContext({
+          route: isIslamicActive ? '/lab/islamic' : '/lab',
+          suppressBanner: isIslamicActive,
+          suppressFullscreenAds: isIslamicActive,
+        });
+      })
+      .catch(() => {});
+  }, [activeTab]);
+
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   // Tab switching with safe history & session storage
-  const handleSelectTab = useCallback((tab: 'menu' | 'ielts' | 'results' | 'ebooks' | 'coderunner' | 'camera') => {
+  const handleSelectTab = useCallback((tab: LabTab) => {
     setActiveTab(tab);
     try {
       sessionStorage.setItem('next_lab_active_tab', tab);
@@ -333,6 +366,8 @@ const Lab: React.FC = () => {
                 <GraduationCap className="text-[#1877F2]" size={20} />
               ) : activeTab === 'results' ? (
                 <Award className="text-emerald-600 dark:text-emerald-400" size={20} />
+              ) : activeTab === 'islamic' ? (
+                <Moon className="text-emerald-600 dark:text-emerald-400" size={20} />
               ) : activeTab === 'coderunner' ? (
                 <Code className="text-[#1877F2]" size={20} />
               ) : (
@@ -347,9 +382,11 @@ const Lab: React.FC = () => {
                     ? 'Next IELTS'
                     : activeTab === 'results'
                       ? 'Results Checker'
-                      : activeTab === 'ebooks' 
-                        ? 'E-Books Library' 
-                        : 'Code Runner'}
+                      : activeTab === 'islamic'
+                        ? 'Islamic Companion'
+                        : activeTab === 'ebooks' 
+                          ? 'E-Books Library' 
+                          : 'Code Runner'}
               </h1>
               <p className="text-xs text-gray-500 font-medium">
                 {activeTab === 'menu' 
@@ -358,9 +395,11 @@ const Lab: React.FC = () => {
                     ? '100% Free Complete IELTS Practice'
                     : activeTab === 'results'
                       ? 'Check Your Board Results Instant'
-                      : activeTab === 'ebooks' 
-                        ? 'Browse and read books directly' 
-                        : 'Run HTML, CSS & JS directly in your browser'}
+                      : activeTab === 'islamic'
+                        ? 'Prayer times, Azan alerts & daily tracker (Ad-Free)'
+                        : activeTab === 'ebooks' 
+                          ? 'Browse and read books directly' 
+                          : 'Run HTML, CSS & JS directly in your browser'}
               </p>
             </div>
           </div>
@@ -450,7 +489,7 @@ const Lab: React.FC = () => {
             {/* 5. Camera Studio (Description in English, TikTok-style) */}
             <button 
               onClick={() => handleSelectTab('camera')}
-              className="flex flex-col items-center justify-center gap-4 p-8 bg-gradient-to-br from-pink-50/60 to-purple-50/60 dark:from-pink-950/20 dark:to-purple-950/20 border border-pink-100 dark:border-pink-900/30 rounded-2xl hover:border-pink-300 dark:hover:border-pink-700 transition-all group active:scale-95 sm:col-span-2 shadow-sm"
+              className="flex flex-col items-center justify-center gap-4 p-8 bg-gradient-to-br from-pink-50/60 to-purple-50/60 dark:from-pink-950/20 dark:to-purple-950/20 border border-pink-100 dark:border-pink-900/30 rounded-2xl hover:border-pink-300 dark:hover:border-pink-700 transition-all group active:scale-95 shadow-sm"
             >
               <div className="w-16 h-16 rounded-full bg-gradient-to-tr from-pink-500 to-rose-500 text-white flex items-center justify-center group-hover:scale-110 transition-transform shadow-md">
                 <Camera size={32} />
@@ -460,6 +499,42 @@ const Lab: React.FC = () => {
                 <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">Capture photos, record clips & apply unique creative filters</p>
               </div>
             </button>
+
+            {/* 6. Universal Offline File Opener */}
+            <Link
+              to="/file-opener"
+              className="flex flex-col items-center justify-center gap-4 p-8 bg-gradient-to-br from-emerald-50/60 to-sky-50/60 dark:from-emerald-950/20 dark:to-sky-950/20 border border-emerald-100 dark:border-emerald-900/30 rounded-2xl hover:border-emerald-300 dark:hover:border-emerald-700 transition-all group active:scale-95 shadow-sm"
+            >
+              <div className="w-16 h-16 rounded-full bg-gradient-to-tr from-emerald-500 to-sky-500 text-white flex items-center justify-center group-hover:scale-110 transition-transform shadow-md">
+                <FolderOpen size={32} />
+              </div>
+              <div className="text-center">
+                <h2 className="font-bold text-lg text-gray-900 dark:text-white">Universal File Opener</h2>
+                <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">Open MKV/MP4 video, ZIP, CSV, JSON, logs &amp; PDFs offline</p>
+              </div>
+            </Link>
+            {/* 7. Islamic Companion (Prayer Times, Azan & Tracker — 100% Ad-Free) */}
+            <button
+              onClick={() => handleSelectTab('islamic')}
+              className="flex flex-col items-center justify-center gap-4 p-8 bg-gradient-to-br from-emerald-50/70 to-teal-50/60 dark:from-emerald-950/30 dark:to-teal-950/20 border border-emerald-200 dark:border-emerald-900/40 rounded-2xl hover:border-emerald-400 dark:hover:border-emerald-700 transition-all group active:scale-95 shadow-sm text-center cursor-pointer sm:col-span-2"
+            >
+              <div className="w-16 h-16 rounded-full bg-gradient-to-tr from-emerald-600 to-teal-500 text-white flex items-center justify-center group-hover:scale-110 transition-transform shadow-md">
+                <Moon size={32} />
+              </div>
+              <div className="text-center">
+                <h2 className="font-bold text-lg text-gray-900 dark:text-white">Islamic Companion</h2>
+                <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
+                  5 daily prayer times, Azan notifications, prayer tracker &amp; home screen widget — 100% ad-free
+                </p>
+              </div>
+            </button>
+          </div>
+        )}
+
+        {/* Tab: Islamic Companion */}
+        {activeTab === 'islamic' && (
+          <div className="w-full min-h-full">
+            <IslamicCompanion />
           </div>
         )}
 
@@ -534,10 +609,10 @@ const Lab: React.FC = () => {
                   </div>
                   <div className="text-xs space-y-1">
                     <p className="font-bold text-emerald-900 dark:text-emerald-200">
-                      ১০০% ভেরিফিকেশন ফেইল ছাড়া রেজাল্ট
+                      100% Smooth Official Verification
                     </p>
                     <p className="text-emerald-700 dark:text-emerald-300 text-[11px] leading-relaxed">
-                      সরকারি ওয়েবসাইটের সিকিউরিটি কারণে আইফ্রেমের ভেতরে ভেরিফিকেশন ফেইল হতো। এখন নিচের বাটনে ক্লিক করলেই সরাসরি অফিশিয়াল সার্ভার ওপেন হবে—অ্যাপের ভেতর থেকে ফুল-পেজে এবং ব্রাউজার থেকে নতুন ট্যাবে।
+                      Due to security policies on government portals, verification can fail inside embedded frames. Tapping the button below opens the official server directly—full-screen in the app or in a new tab on desktop browsers.
                     </p>
                   </div>
                 </div>

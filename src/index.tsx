@@ -52,6 +52,10 @@ const handleTopLevelChunkFailure = async (err: any) => {
 
 window.addEventListener('error', (e) => handleTopLevelChunkFailure(e.error || e.message));
 window.addEventListener('unhandledrejection', (e) => handleTopLevelChunkFailure(e.reason));
+window.addEventListener('vite:preloadError', (e: any) => {
+  try { e?.preventDefault?.(); } catch (_) {}
+  handleTopLevelChunkFailure(e?.payload || 'Loading chunk');
+});
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -225,27 +229,27 @@ class ErrorBoundary extends React.Component<{ children: React.ReactNode }, Error
             <div className="w-16 h-16 mx-auto mb-4 bg-gradient-to-tr from-[#1877F2] to-indigo-600 rounded-2xl flex items-center justify-center text-white text-2xl font-bold shadow-lg">
               N
             </div>
-            <h2 className="text-xl font-bold mb-2">Next অ্যাপে নতুন আপডেট এসেছে</h2>
+            <h2 className="text-xl font-bold mb-2">A new update is ready for Next</h2>
             <p className="text-sm text-gray-600 dark:text-gray-400 mb-6">
-              অ্যাপটির নতুন সংস্করণ সক্রিয় করতে নিচের বাটনে চাপ দিন। আপনার কোনো চ্যাট বা ডেটা ডিলিট হবে না।
+              Tap the button below to activate the latest version. Your chats and data will not be deleted.
             </p>
             <div className="flex flex-col gap-3">
               <button
                 onClick={this.handleCleanAndReload}
                 className="w-full py-3 px-4 bg-[#1877F2] hover:bg-blue-600 active:scale-98 text-white font-semibold rounded-xl shadow-md transition-all cursor-pointer"
               >
-                আপডেট ও রিলোড করুন (Update & Reload)
+                Update &amp; Reload
               </button>
               <button
                 onClick={() => this.setState({ hasError: false, error: null })}
                 className="w-full py-2.5 px-4 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 font-medium rounded-xl text-sm transition-all cursor-pointer"
               >
-                আবার চেষ্টা করুন (Try Again)
+                Try Again
               </button>
             </div>
             {this.state.error && (
               <details className="mt-4 text-left text-xs text-gray-400 cursor-pointer">
-                <summary className="hover:underline">বিস্তারিত ত্রুটি (Technical Details)</summary>
+                <summary className="hover:underline">Technical Details</summary>
                 <pre className="mt-2 p-2 bg-gray-50 dark:bg-black/30 rounded border border-gray-200 dark:border-gray-800 overflow-x-auto text-[11px]">
                   {this.state.error.message || String(this.state.error)}
                 </pre>
@@ -267,6 +271,12 @@ const root = ReactDOM.createRoot(rootElement);
 const APP_CACHE_BUSTER = String((import.meta as any).env?.VITE_APP_VERSION || (import.meta as any).env?.VITE_BUILD_TIME || '1');
 if (enforceAppIntegrity()) {
   (window as any).__NEXT_APP_MOUNTED = true;
+  try {
+    if (typeof (window as any).__nextBootUnmount === 'function') {
+      (window as any).__nextBootUnmount();
+      delete (window as any).__nextBootUnmount;
+    }
+  } catch (_) {}
   root.render(
     <React.StrictMode>
       <ErrorBoundary>
@@ -282,4 +292,21 @@ if (enforceAppIntegrity()) {
       </ErrorBoundary>
     </React.StrictMode>
   );
+
+  // Warm-cache active build script & stylesheet URLs into Service Worker for guaranteed offline boot
+  setTimeout(() => {
+    try {
+      if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+        const urls = Array.from(
+          document.querySelectorAll('script[src], link[rel="stylesheet"][href], link[rel="modulepreload"][href]')
+        )
+          .map((el) => (el as HTMLScriptElement).src || (el as HTMLLinkElement).href)
+          .filter((u) => Boolean(u) && u.startsWith(window.location.origin));
+        navigator.serviceWorker.controller.postMessage({
+          type: 'CACHE_ACTIVE_SHELL_URLS',
+          urls,
+        });
+      }
+    } catch (_) {}
+  }, 2500);
 }

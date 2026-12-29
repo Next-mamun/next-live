@@ -18,6 +18,7 @@ import ConfirmDialog from '@/components/ConfirmDialog';
 import { toast } from 'sonner';
 import { useGlobalStore } from '@/store/useGlobalStore';
 import { useContentFilter } from '@/hooks/useContentFilter';
+import { syncAndroidWidgetReels } from '@/services/androidNativeBridge';
 
 import { populateReelsWithProfiles, formatReelDoc } from '@/lib/reelsHelper';
 export { populateReelsWithProfiles, formatReelDoc };
@@ -59,6 +60,27 @@ const Reels: React.FC = () => {
     };
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
+  }, []);
+
+  useEffect(() => {
+    import('@/services/androidNativeBridge').then(({ setAndroidAdContext }) => {
+      setAndroidAdContext({
+        route: '/reels',
+        isMediaPlaying: true,
+        suppressBanner: true,
+        suppressFullscreenAds: true,
+      });
+    }).catch(() => {});
+    return () => {
+      import('@/services/androidNativeBridge').then(({ setAndroidAdContext }) => {
+        setAndroidAdContext({
+          route: typeof window !== 'undefined' ? window.location.pathname : '/',
+          isMediaPlaying: false,
+          suppressBanner: false,
+          suppressFullscreenAds: false,
+        });
+      }).catch(() => {});
+    };
   }, []);
 
   useEffect(() => {
@@ -235,6 +257,12 @@ const Reels: React.FC = () => {
     
     return flatReels;
   }, [reelsData?.pages, sharedReel, showAllReels, deletedPostIds]);
+
+  useEffect(() => {
+    if (reels.length > 0) {
+      syncAndroidWidgetReels(reels);
+    }
+  }, [reels]);
 
   useEffect(() => {
     if (sharedReelId && !hasInitialScrolled.current && reels.length > 0) {

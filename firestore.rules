@@ -23,6 +23,121 @@ service cloud.firestore {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isSuperAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email == 'nextstudyappme@gmail.com';
+    }
+
+    function isAdmin() {
+      return isSuperAdmin() || (
+        isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidHttpsUrl(val) {
+      return val is string &&
+        val.size() >= 10 &&
+        val.size() <= 512 &&
+        val.matches('^https://[^\\s]+$');
+    }
+
+    function isValidAppConfigPayload(data) {
+      return data.keys().hasAll(['version', 'startUrl', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'version',
+          'revision',
+          'siteBuildId',
+          'startUrl',
+          'fallbackUrls',
+          'allowedInAppHosts',
+          'updateUrl',
+          'minSupportedVersionCode',
+          'latestVersionCode',
+          'forceUpdate',
+          'updateMessage',
+          'publicStatusNotice',
+          'endpoints',
+          'ads',
+          'security',
+          'googleAuth',
+          'ui',
+          'features',
+          'widgets',
+          'incomingCallScreen',
+          'islamicWidget',
+          'maintenance',
+          'announcement',
+          'cacheControl',
+          'fileOpener',
+          'shareSheet',
+          'killSwitches',
+          'limits',
+          'updatedAt',
+          'updatedBy'
+        ]) &&
+        data.version is number &&
+        isValidHttpsUrl(data.startUrl) &&
+        data.updatedAt is string &&
+        data.updatedAt.size() <= 64 &&
+        (!('revision' in data) || data.revision is number) &&
+        (!('siteBuildId' in data) || (data.siteBuildId is string && data.siteBuildId.size() <= 120)) &&
+        (!('fallbackUrls' in data) || (data.fallbackUrls is list && data.fallbackUrls.size() <= 20)) &&
+        (!('allowedInAppHosts' in data) || (data.allowedInAppHosts is list && data.allowedInAppHosts.size() <= 50)) &&
+        (!('updateUrl' in data) || (data.updateUrl is string && data.updateUrl.size() <= 512)) &&
+        (!('minSupportedVersionCode' in data) || data.minSupportedVersionCode is number) &&
+        (!('latestVersionCode' in data) || data.latestVersionCode is number) &&
+        (!('forceUpdate' in data) || data.forceUpdate is bool) &&
+        (!('updateMessage' in data) || (data.updateMessage is string && data.updateMessage.size() <= 500)) &&
+        (!('publicStatusNotice' in data) || (data.publicStatusNotice is string && data.publicStatusNotice.size() <= 500)) &&
+        (!('endpoints' in data) || (data.endpoints is map && data.endpoints.size() <= 20)) &&
+        (!('ads' in data) || (data.ads is map && data.ads.size() <= 35)) &&
+        (!('security' in data) || (data.security is map && data.security.size() <= 20)) &&
+        (!('googleAuth' in data) || (data.googleAuth is map && data.googleAuth.size() <= 15)) &&
+        (!('ui' in data) || (data.ui is map && data.ui.size() <= 25)) &&
+        (!('features' in data) || (data.features is map && data.features.size() <= 40)) &&
+        (!('widgets' in data) || (data.widgets is map && data.widgets.size() <= 15)) &&
+        (!('incomingCallScreen' in data) || (data.incomingCallScreen is map && data.incomingCallScreen.size() <= 30)) &&
+        (!('islamicWidget' in data) || (data.islamicWidget is map && data.islamicWidget.size() <= 20)) &&
+        (!('maintenance' in data) || (data.maintenance is map && data.maintenance.size() <= 10)) &&
+        (!('announcement' in data) || (data.announcement is map && data.announcement.size() <= 15)) &&
+        (!('cacheControl' in data) || (data.cacheControl is map && data.cacheControl.size() <= 15)) &&
+        (!('fileOpener' in data) || (data.fileOpener is map && data.fileOpener.size() <= 15)) &&
+        (!('shareSheet' in data) || (data.shareSheet is map && data.shareSheet.size() <= 15)) &&
+        (!('killSwitches' in data) || (data.killSwitches is map && data.killSwitches.size() <= 20)) &&
+        (!('limits' in data) || (data.limits is map && data.limits.size() <= 15)) &&
+        (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 200));
+    }
+
+    function isValidConfigHistoryPayload(data) {
+      return data.keys().hasAll(['revision', 'snapshot', 'createdAt', 'createdBy']) &&
+        data.keys().hasOnly(['revision', 'note', 'snapshot', 'createdAt', 'createdBy']) &&
+        data.revision is number &&
+        data.snapshot is map &&
+        data.snapshot.size() <= 40 &&
+        data.createdAt is string &&
+        data.createdAt.size() <= 64 &&
+        data.createdBy is string &&
+        data.createdBy.size() <= 200 &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 300));
+    }
+
+    function isValidAdminMemberPayload(data) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'addedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'role', 'displayName', 'addedAt', 'addedBy']) &&
+        isValidId(data.uid) &&
+        data.email is string &&
+        data.email.size() >= 3 &&
+        data.email.size() <= 200 &&
+        data.role in ['super_admin', 'admin', 'editor'] &&
+        data.addedAt is string &&
+        data.addedAt.size() <= 64 &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120)) &&
+        (!('addedBy' in data) || (data.addedBy is string && data.addedBy.size() <= 200));
+    }
+
     function isAuthorVerifiedClaimValid(data) {
       return !('author_verified' in data) ||
         data.author_verified == false ||
@@ -522,6 +637,47 @@ service cloud.firestore {
         isValidDeletedPostPayload(incoming()) &&
         incoming().user_id == request.auth.uid;
       allow delete: if isSignedIn() && isValidId(postId) && existing().user_id == request.auth.uid;
+    }
+
+    match /app_config/{configId} {
+      allow get: if isValidId(configId) && configId == 'live';
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(configId) &&
+        configId == 'live' &&
+        isValidAppConfigPayload(incoming());
+      allow update: if isAdmin() &&
+        isValidId(configId) &&
+        configId == 'live' &&
+        isValidAppConfigPayload(incoming());
+      allow delete: if false;
+    }
+
+    match /app_config_history/{historyId} {
+      allow get: if isAdmin() && isValidId(historyId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(historyId) &&
+        isValidConfigHistoryPayload(incoming());
+      allow update, delete: if false;
+    }
+
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && (
+        request.auth.uid == adminId ||
+        isAdmin()
+      );
+      allow list: if isAdmin();
+      allow create: if isSuperAdmin() &&
+        isValidId(adminId) &&
+        isValidAdminMemberPayload(incoming()) &&
+        incoming().uid == adminId;
+      allow update: if isSuperAdmin() &&
+        isValidId(adminId) &&
+        isValidAdminMemberPayload(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role', 'displayName', 'addedAt', 'addedBy']);
+      allow delete: if isSuperAdmin() && isValidId(adminId);
     }
   }
 }

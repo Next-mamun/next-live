@@ -17,7 +17,7 @@ interface CameraCaptureProps {
 export const CameraCapture: React.FC<CameraCaptureProps> = ({
   onCapture,
   onCancel,
-  title = 'ক্যামেরা স্টুডিও'
+  title = 'Camera Studio'
 }) => {
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
@@ -73,7 +73,7 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
       console.warn('Camera access denied or failed:', err);
       setHasPermission(false);
       setPermissionError(
-        getMediaPermissionErrorMessage(err, 'ক্যামেরা ব্যবহারের অনুমতি পাওয়া যায়নি।')
+        getMediaPermissionErrorMessage(err, 'Camera permission was not granted.')
       );
     }
   }, [facingMode, stopActiveStream]);
@@ -215,9 +215,9 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
         {hasPermission === false && (
           <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/90 text-center p-6 space-y-3">
             <Camera size={44} className="mx-auto text-red-500 opacity-80" />
-            <p className="text-sm font-semibold">ক্যামেরা চালু করা যায়নি</p>
+            <p className="text-sm font-semibold">Unable to start camera</p>
             <p className="text-xs text-white/70 max-w-xs mx-auto">
-              {permissionError || 'ব্রাউজার বা অ্যাপের সেটিংস থেকে ক্যামেরা ও মাইক্রোফোন পারমিশন এলাউ করুন।'}
+              {permissionError || 'Please allow camera and microphone permissions in your browser or app settings.'}
             </p>
             <div className="flex items-center justify-center gap-2 pt-1">
               <button
@@ -225,7 +225,7 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
                 onClick={startCamera}
                 className="px-4 py-2 bg-[#1877F2] hover:bg-blue-600 text-white rounded-full text-xs font-bold transition-all"
               >
-                পুনরায় চেষ্টা করুন
+                Try Again
               </button>
               {typeof (window as any)?.AndroidApp?.openAppSettings === 'function' && (
                 <button
@@ -343,7 +343,7 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
               className="flex items-center gap-2 px-5 py-2.5 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 text-white font-medium text-sm transition-all"
             >
               <RotateCcw size={18} />
-              <span>পুনরায় তুলুন</span>
+              <span>Retake</span>
             </button>
 
             <button
@@ -352,7 +352,7 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
               className="flex items-center gap-2 px-7 py-2.5 rounded-full bg-[#1877F2] hover:bg-blue-600 active:scale-95 text-white font-bold text-sm shadow-xl transition-all"
             >
               <Check size={18} />
-              <span>ব্যবহার করুন</span>
+              <span>Use Media</span>
             </button>
           </div>
         )}

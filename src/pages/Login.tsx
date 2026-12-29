@@ -44,92 +44,21 @@ const Login: React.FC = () => {
     try {
       setIsGoogleLoading(true);
       setError('');
-      const provider = new GoogleAuthProvider();
-      
-      const isStandalone = window.matchMedia('(display-mode: standalone)').matches || (window.navigator as any).standalone;
-      const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
-      
-      if (isStandalone && !isInIframe) {
-        await signInWithRedirect(auth, provider);
+      const { signInWithGoogleSmart } = await import('@/lib/nativeGoogleAuth');
+      const res = await signInWithGoogleSmart(setCurrentUser, { mode: 'login', returnTo: returnUrl });
+      if (res.redirected) return;
+      if (res.cancelled) {
+        if (res.error) setError(res.error);
         return;
       }
-      
-      const result = await signInWithPopup(auth, provider);
-      
-      try {
-        const userDoc = await getDoc(doc(db, 'profiles', result.user.uid));
-        if (!userDoc.exists()) {
-          const emailBase = result.user.email?.split('@')[0] || result.user.uid.substring(0, 8);
-          const uniqueUsername = await ensureUniqueUsername(emailBase, result.user.uid);
-          const bio = await generateBio(uniqueUsername);
-          const newProfile = {
-             username: uniqueUsername,
-             display_name: result.user.displayName || uniqueUsername,
-             email: result.user.email,
-             bio: bio,
-             avatar_url: result.user.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${uniqueUsername}`,
-             created_at: new Date().toISOString()
-          };
-          try {
-            await setDoc(doc(db, 'profiles', result.user.uid), newProfile);
-          } catch (e) {
-            console.warn("Could not save profile to Firestore (quota?):", e);
-          }
-          const fullProfile = { id: result.user.uid, ...newProfile };
-          await syncProfileToSupabase(fullProfile);
-          await cacheUserInDexie(fullProfile);
-          setCurrentUser(fullProfile as any);
-        } else {
-          const existingProfile = { id: userDoc.id, ...userDoc.data() };
-          await syncProfileToSupabase(existingProfile);
-          await cacheUserInDexie(existingProfile);
-          setCurrentUser(existingProfile as any);
-        }
-      } catch (dbError) {
-        console.warn("Firestore error during Google login (quota exceeded?):", dbError);
-        const existingSupa = await fetchProfileSmart(result.user.uid);
-        if (existingSupa) {
-          setCurrentUser(existingSupa as any);
-        } else {
-          const emailBase = result.user.email?.split('@')[0] || result.user.uid.substring(0, 8);
-          const uniqueUsername = await ensureUniqueUsername(emailBase, result.user.uid);
-          const fallbackProfile = { 
-            id: result.user.uid, 
-            username: uniqueUsername, 
-            email: result.user.email, 
-            display_name: result.user.displayName || uniqueUsername,
-            avatar_url: result.user.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${uniqueUsername}`,
-            created_at: new Date().toISOString()
-          };
-          await syncProfileToSupabase(fallbackProfile);
-          await cacheUserInDexie(fallbackProfile);
-          setCurrentUser(fallbackProfile as any);
-        }
-        toast.success("Logged in, but some data might be delayed (database busy).");
+      if (res.error || !res.user) {
+        setError(res.error || 'Google sign-in failed.');
+        return;
       }
-      
-      navigate(returnUrl);
+      toast.success(`Signed in successfully! Welcome, ${res.user.display_name || res.user.username || 'friend'}`);
+      navigate(res.returnTo || returnUrl, { replace: true });
     } catch (error: any) {
-      const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
-      if (!isInIframe && (error.code === 'auth/popup-blocked' || error.code === 'auth/popup-closed-by-user')) {
-        const provider = new GoogleAuthProvider();
-        await signInWithRedirect(auth, provider);
-      } else if (
-        isInIframe &&
-        (error.code === 'auth/popup-blocked' || error.code === 'auth/operation-not-supported-in-this-environment')
-      ) {
-        try {
-          window.top?.postMessage(
-            { type: 'NEXT_IFRAME_AUTH_HANDOFF', provider: 'google', mode: 'login' },
-            window.location.origin
-          );
-        } catch {}
-        setError('Popup was blocked inside this frame. Continue using the Google Sign In button at the top bar or log in with your username/password.');
-      } else if (isInIframe && error.code === 'auth/popup-closed-by-user') {
-        setError('Google sign-in popup was closed before completing.');
-      } else {
-        setError(error.message);
-      }
+      setError(error?.message || 'Google sign-in failed.');
     } finally {
       setIsGoogleLoading(false);
     }
@@ -368,7 +297,7 @@ const Login: React.FC = () => {
             {isNextoSsoFlow && typeof window !== 'undefined' && window.self !== window.top ? (
               <button
                 type="button"
-                onClick={() => window.location.replace('https://nexto-done.vercel.app')}
+                onClick={() => window.location.replace('https://nextoai.vercel.app')}
                 className="w-full text-center text-sm font-bold text-gray-400 hover:text-white py-2 transition-colors flex items-center justify-center gap-1.5"
               >
                 <span>Back to Nexto AI</span>

@@ -32,7 +32,7 @@ const NextoRobot: React.FC = () => {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const dragStartPos = useRef({ x: 0, y: 0 });
 
-  const targetUrl = 'https://nexto-done.vercel.app';
+  const targetUrl = 'https://nextoai.vercel.app';
 
   const handleTopGoogleAuth = useCallback(async () => {
     if (googleSigningIn) return;

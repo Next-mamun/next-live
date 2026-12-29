@@ -2,7 +2,7 @@ import { localDB, saveLocalConversation, removeLocalConversation } from "@/lib/d
 import React, { useState, useEffect, useRef, useCallback, useMemo, lazy, Suspense } from 'react';
 import { useNavigate, useLocation, useParams } from 'react-router-dom';
 import { motion } from 'motion/react';
-import { Flag, Users, Search, Trash2, Send, Smile, Paperclip, MessageSquare, ArrowLeft, Check, CheckCheck, Ban, RefreshCw, X, CornerUpLeft, EyeOff, Mic, Eye, Play, Pause, BellOff, Bell, Activity, Zap, LogOut, FileText, Music, Camera, Download, Plus, Video as VideoIcon, Image as ImageIcon, Folder, Film, SlidersHorizontal, Clock, Pin, Star, ExternalLink, Loader2 } from 'lucide-react';
+import { Flag, Users, Search, Trash2, Send, Smile, Paperclip, MessageSquare, ArrowLeft, Check, CheckCheck, Ban, RefreshCw, X, CornerUpLeft, EyeOff, Mic, Eye, Play, Pause, BellOff, Bell, Activity, Zap, LogOut, FileText, Music, Camera, Download, Plus, Video as VideoIcon, Phone, Image as ImageIcon, Folder, Film, SlidersHorizontal, Clock, Pin, Star, ExternalLink, Loader2 } from 'lucide-react';
 
 const EmojiPicker = lazy(() => import('emoji-picker-react'));
 import { useAuth } from '@/contexts/AuthContext';
@@ -37,7 +37,8 @@ import { ProfileAvatar } from '@/components/ProfileAvatar';
 import { useUpload } from '@/contexts/UploadContext';
 import ConfirmDialog from '@/components/ConfirmDialog';
 import { formatTime, getSafeMessagePreview } from '@/lib/utils';
-import { triggerNotification } from '@/services/notificationService';
+import { triggerNotification, resolveSyncHttpsAvatar } from '@/services/notificationService';
+import { syncAndroidWidgetChats } from '@/services/androidNativeBridge';
 import { useGlobalStore } from '@/store/useGlobalStore';
 import { toast } from 'sonner';
 import { useContentFilter } from '@/hooks/useContentFilter';
@@ -642,6 +643,15 @@ const Messages: React.FC = () => {
   const liveStatusRef = useRef<'inactive' | 'proposing' | 'receiving_proposal' | 'active' | 'failed'>('inactive');
   useEffect(() => {
     liveStatusRef.current = liveStatus;
+    import('@/services/androidNativeBridge').then(({ setAndroidAdContext }) => {
+      setAndroidAdContext({
+        route: '/messages',
+        isTyping: true,
+        isLiveTyping: liveStatus === 'active' || liveStatus === 'proposing' || liveStatus === 'receiving_proposal',
+        suppressBanner: true,
+        suppressFullscreenAds: true,
+      });
+    }).catch(() => {});
   }, [liveStatus]);
 
   const [liveText, setLiveText] = useState('');
@@ -1198,6 +1208,7 @@ const Messages: React.FC = () => {
   
   const [isTyping, setIsTyping] = useState(false);
   const [otherUserTyping, setOtherUserTyping] = useState(false);
+  const [pendingSharedItem, setPendingSharedItem] = useState<{ file?: File | null; text?: string; label: string } | null>(null);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
@@ -1780,6 +1791,7 @@ const Messages: React.FC = () => {
 
         // 12. Sort strictly WhatsApp-style: Pinned -> Active/recent/unread chats strictly on top, newest first
         const sortedContacts = sortContactsWhatsApp(filteredForDeletion, unreadFromMsgs, pinnedChats);
+        syncAndroidWidgetChats(sortedContacts, unreadFromMsgs, currentUser?.id);
 
         return sortedContacts;
       } catch (err) {
@@ -3125,6 +3137,55 @@ const Messages: React.FC = () => {
     e.target.value = '';
   };
 
+  useEffect(() => {
+    const applySharedToChat = async (payload: any) => {
+      if (!payload || (payload.target && payload.target !== 'messages')) return;
+      const comboText = [payload.title, payload.text, payload.url].filter(Boolean).join(' ').trim();
+      try {
+        const { loadSharedPayloadFile } = await import('@/services/androidNativeBridge');
+        const file = await loadSharedPayloadFile(payload);
+        if (file) {
+          setPendingSharedItem({ file, text: comboText, label: file.name || 'Shared file' });
+          toast.success('File ready — select a chat to send');
+          return;
+        }
+      } catch {}
+      if (comboText) {
+        setPendingSharedItem({ file: null, text: comboText, label: comboText.slice(0, 60) });
+        toast.success('Select a chat to send shared text');
+      }
+    };
+
+    import('@/services/androidNativeBridge').then(({ consumeAndroidPendingSharedContent }) => {
+      const pending = consumeAndroidPendingSharedContent();
+      if (pending && pending.target === 'messages') {
+        void applySharedToChat(pending);
+      }
+    }).catch(() => {});
+
+    const onShared = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail && detail.target === 'messages') {
+        void applySharedToChat(detail);
+      }
+    };
+    window.addEventListener('next_shared_content', onShared);
+    return () => window.removeEventListener('next_shared_content', onShared);
+  }, []);
+
+  useEffect(() => {
+    if (!selectedChat || !pendingSharedItem) return;
+    const item = pendingSharedItem;
+    setPendingSharedItem(null);
+    if (item.file) {
+      void processIncomingFile(item.file).then(() => {
+        if (item.text) setMediaCaption(item.text);
+      });
+    } else if (item.text) {
+      setMessageText((prev) => prev || item.text || '');
+    }
+  }, [selectedChat, pendingSharedItem]);
+
   const handleSendMediaPreview = async () => {
     if (!selectedMedia || !selectedChat || !currentUser) return;
 
@@ -3455,7 +3516,21 @@ const Messages: React.FC = () => {
       {/* Contact Sidebar */}
       <div className={`${selectedChat ? 'hidden md:flex' : 'flex'} min-h-0 w-full md:w-[350px] border-r border-gray-100 dark:border-gray-800 flex flex-col bg-gray-50/50 dark:bg-black/50`}>
         <div className="p-4 border-b border-gray-100 dark:border-gray-800 bg-white dark:bg-black sticky top-0 z-20">
-          
+          {pendingSharedItem && (
+            <div className="mb-3 px-3 py-2 rounded-lg bg-teal-600 text-white text-xs flex items-center justify-between gap-2">
+              <span className="truncate font-medium">
+                Ready to send: {pendingSharedItem.label} — tap a chat below
+              </span>
+              <button
+                type="button"
+                onClick={() => setPendingSharedItem(null)}
+                className="p-1 rounded hover:bg-white/20 shrink-0"
+                aria-label="Cancel shared item"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          )}
           {isMultiSelectMode ? (
             <div className="flex justify-between items-center mb-4">
               <div className="flex items-center gap-3">
@@ -3827,6 +3902,86 @@ const Messages: React.FC = () => {
                     </div>
                   </div>
                   <div className="flex items-center gap-1">
+                    {!selectedChat.is_group && (
+                      <>
+                        <button
+                          onClick={() => {
+                            if (!currentUser?.id || !selectedChat?.id) return;
+                            const roomCode = `M${Math.floor(100000 + Math.random() * 900000)}`;
+                            const senderName = currentUser.display_name || currentUser.username || 'Next User';
+                            const senderAvatar = resolveSyncHttpsAvatar(currentUser);
+                            try {
+                              sessionStorage.setItem(`meet_call_target_${roomCode}`, JSON.stringify({
+                                id: selectedChat.id,
+                                name: selectedChat.display_name || selectedChat.username || 'Friend',
+                                avatar: selectedChat.avatar_url || selectedChat.avatar || '',
+                              }));
+                            } catch {}
+                            const targetUrl = `/meet?code=${roomCode}&autoAccept=1&call=AUDIO&caller=${encodeURIComponent(currentUser.id)}&callerName=${encodeURIComponent(senderName)}`;
+                            triggerNotification(
+                              selectedChat.id,
+                              `📞 ${senderName}`,
+                              'Incoming Voice Call — Tap to answer',
+                              {
+                                type: 'incoming_call',
+                                call_type: 'AUDIO',
+                                room_code: roomCode,
+                                sender_id: currentUser.id,
+                                sender_name: senderName,
+                                sender_username: currentUser.username || '',
+                                sender_avatar: senderAvatar,
+                                chat_id: selectedChat.id,
+                                url: targetUrl,
+                                notif_id: `call_${roomCode}`
+                              }
+                            );
+                            navigate(`/meet?code=${roomCode}&host=true&call=AUDIO&callee=${encodeURIComponent(selectedChat.id)}&calleeName=${encodeURIComponent(selectedChat.display_name || selectedChat.username || '')}`);
+                          }}
+                          className="p-2 rounded-full transition-all hover:bg-blue-50 dark:hover:bg-blue-900/20 text-gray-400 hover:text-[#1877F2]"
+                          title="Start Voice Call"
+                        >
+                          <Phone size={19} />
+                        </button>
+                        <button
+                          onClick={() => {
+                            if (!currentUser?.id || !selectedChat?.id) return;
+                            const roomCode = `M${Math.floor(100000 + Math.random() * 900000)}`;
+                            const senderName = currentUser.display_name || currentUser.username || 'Next User';
+                            const senderAvatar = resolveSyncHttpsAvatar(currentUser);
+                            try {
+                              sessionStorage.setItem(`meet_call_target_${roomCode}`, JSON.stringify({
+                                id: selectedChat.id,
+                                name: selectedChat.display_name || selectedChat.username || 'Friend',
+                                avatar: selectedChat.avatar_url || selectedChat.avatar || '',
+                              }));
+                            } catch {}
+                            const targetUrl = `/meet?code=${roomCode}&autoAccept=1&call=VIDEO&caller=${encodeURIComponent(currentUser.id)}&callerName=${encodeURIComponent(senderName)}`;
+                            triggerNotification(
+                              selectedChat.id,
+                              `🎥 ${senderName}`,
+                              'Incoming Video Call — Tap to answer',
+                              {
+                                type: 'incoming_call',
+                                call_type: 'VIDEO',
+                                room_code: roomCode,
+                                sender_id: currentUser.id,
+                                sender_name: senderName,
+                                sender_username: currentUser.username || '',
+                                sender_avatar: senderAvatar,
+                                chat_id: selectedChat.id,
+                                url: targetUrl,
+                                notif_id: `call_${roomCode}`
+                              }
+                            );
+                            navigate(`/meet?code=${roomCode}&host=true&call=VIDEO&callee=${encodeURIComponent(selectedChat.id)}&calleeName=${encodeURIComponent(selectedChat.display_name || selectedChat.username || '')}`);
+                          }}
+                          className="p-2 rounded-full transition-all hover:bg-blue-50 dark:hover:bg-blue-900/20 text-gray-400 hover:text-[#1877F2]"
+                          title="Start Video Call"
+                        >
+                          <VideoIcon size={20} />
+                        </button>
+                      </>
+                    )}
                     {!selectedChat.is_group && (
                       <button 
                         onClick={() => {

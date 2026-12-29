@@ -3,7 +3,7 @@ import { doc, getDoc } from 'firebase/firestore';
 import { getAuthHeaders, getFirebaseIdToken } from '@/lib/clientAuth';
 import type { UserProfile } from '@/types';
 
-export const DEFAULT_NEXTO_ALLOWED_ORIGINS = ['https://nexto-done.vercel.app'];
+export const DEFAULT_NEXTO_ALLOWED_ORIGINS = ['https://nextoai.vercel.app'];
 
 export function getClientAllowedNextoOrigins(): Set<string> {
   const allowed = new Set<string>(DEFAULT_NEXTO_ALLOWED_ORIGINS);
